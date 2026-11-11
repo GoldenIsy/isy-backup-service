@@ -4,15 +4,20 @@ import path from 'node:path';
 import process from 'node:process';
 import { checkRepository, forgetSnapshot, initializeRepository, listSnapshots } from '../adapters/targets/restic.js';
 import { loadConfig } from '../config/load.js';
+import { loadServiceConfig, resolveJob } from '../config/jobs.js';
 import { BackupError, errorMessage } from '../domain/errors.js';
 import { exportDeployment } from '../deployment/export.js';
 import { runBackup } from '../operations/backup.js';
+import { readJobOverview, runJobBackup } from '../operations/jobs.js';
 import { doctor } from '../operations/doctor.js';
 import { runRestore } from '../operations/restore.js';
+import { runPairedRestore } from '../operations/pairedRestore.js';
 import { runRestoreTest } from '../operations/restoreTest.js';
 import { runRetention } from '../operations/retention.js';
+import { runJobRetention,runJobForget } from '../operations/jobRetention.js';
 import { imageIdentity } from '../runtime/version.js';
 import { healthcheck, runService } from '../runtime/service.js';
+import { jobHealthcheck, runJobService } from '../runtime/jobService.js';
 
 function option(name: string, required = true): string | undefined {
   const index = process.argv.indexOf(name);
@@ -43,16 +48,34 @@ async function main(): Promise<number> {
   }
   if (command === 'deployment' && subcommand === 'export') {
     const output = path.resolve(option('--output') ?? '');
-    const files = exportDeployment(output);
+    const files = exportDeployment(output,{archive:process.argv.includes('--archive')});
     emit({ schema: 'isy.backup.deployment-export/v1', result: 'PASS', output, files });
     return 0;
   }
   if (command === 'config' && subcommand === 'validate') {
-    const loaded = loadConfig(configPath());
+    const loaded = loadServiceConfig(configPath());
     emit({ schema: 'isy.backup.config-validation/v1', result: 'PASS', config_sha256: loaded.sha256 });
     return 0;
   }
-  const loaded = loadConfig(configPath());
+  const serviceLoaded = loadServiceConfig(configPath());
+  if (serviceLoaded.config.schema === 'isy.backup.config/v2' && command === 'serve') {
+    await runJobService(serviceLoaded); return 0;
+  }
+  if (serviceLoaded.config.schema === 'isy.backup.config/v2' && command === 'backup') {
+    const result = await runJobBackup(serviceLoaded, option('--job', false));
+    emit(result);
+    return result.receipt.result === 'FAIL' ? 5 : 0;
+  }
+  if (serviceLoaded.config.schema === 'isy.backup.config/v2' && command === 'status' && !option('--job', false)) {
+    emit(process.argv.includes('--healthcheck') ? jobHealthcheck(serviceLoaded) : readJobOverview(serviceLoaded));
+    return 0;
+  }
+  if (command === 'restore-pair') {
+    emit(await runPairedRestore(serviceLoaded,{productionTarget:option('--target')!,productionSnapshot:option('--snapshot')!,
+      archiveTarget:option('--archive-target')!,output:option('--output')!,...(option('--archive-snapshot',false)?{archiveSnapshot:option('--archive-snapshot',false)!}:{})}));
+    return 0;
+  }
+  const loaded = resolveJob(serviceLoaded, option('--job', false));
   if (command === 'serve') {
     await runService(loaded);
     return 0;
@@ -102,13 +125,15 @@ async function main(): Promise<number> {
     if (option('--confirm-delete') !== snapshot) {
       throw new BackupError('DELETE_CONFIRMATION_REQUIRED', 2, '--confirm-delete must exactly match --snapshot', 'invocation');
     }
-    await forgetSnapshot(target, loaded.config.tools ?? {}, snapshot);
+    if(serviceLoaded.config.schema==='isy.backup.config/v2')await runJobForget(serviceLoaded,loaded.jobId!,target,snapshot);
+    else await forgetSnapshot(target, loaded.config.tools ?? {}, snapshot);
     emit({ schema: 'isy.backup.repository-operation/v1', operation: 'forget-prune', target: target.id, snapshot, result: 'PASS' });
     return 0;
   }
   if (command === 'retention') {
     const target = targetById(loaded.config, option('--target'));
-    const receipt = await runRetention(loaded, target);
+    const receipt = serviceLoaded.config.schema==='isy.backup.config/v2'
+      ? await runJobRetention(serviceLoaded,loaded.jobId!,target) : await runRetention(loaded, target);
     emit(receipt);
     return receipt.result === 'PASS' ? 0 : 6;
   }

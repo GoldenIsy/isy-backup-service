@@ -1,0 +1,718 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.isyreport.de/isy-backup/control/v2/protocol.schema.json",
+  "title": "Job-scoped backup control and observations v2",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/command"
+    },
+    {
+      "$ref": "#/$defs/commandResult"
+    },
+    {
+      "$ref": "#/$defs/observation"
+    },
+    {
+      "$ref": "#/$defs/receiptPage"
+    }
+  ],
+  "$defs": {
+    "command": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "command_id",
+        "idempotency_key",
+        "installation_id",
+        "command_digest",
+        "action",
+        "payload",
+        "expected_config_sha256",
+        "required_capability",
+        "issued_at",
+        "expires_at",
+        "job_id"
+      ],
+      "properties": {
+        "schema": {
+          "const": "isy.backup.command/v2"
+        },
+        "command_id": {
+          "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/uuid"
+        },
+        "idempotency_key": {
+          "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/uuid"
+        },
+        "installation_id": {
+          "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/uuid"
+        },
+        "command_digest": {
+          "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/prefixedDigest"
+        },
+        "action": {
+          "enum": [
+            "backup",
+            "repository-check",
+            "read-data-check",
+            "restore-test",
+            "cancel"
+          ]
+        },
+        "payload": {
+          "type": "object",
+          "maxProperties": 2
+        },
+        "expected_config_sha256": {
+          "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/digest"
+        },
+        "required_capability": {
+          "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/capability"
+        },
+        "issued_at": {
+          "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/timestamp"
+        },
+        "expires_at": {
+          "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/timestamp"
+        },
+        "job_id": {
+          "enum": [
+            "production-data",
+            "revision-archive"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "backup"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "type": "object",
+                "additionalProperties": false,
+                "maxProperties": 0
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "repository-check"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "target_id"
+                ],
+                "properties": {
+                  "target_id": {
+                    "anyOf": [
+                      {
+                        "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/logicalId"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "read-data-check"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "target_id",
+                  "policy"
+                ],
+                "properties": {
+                  "target_id": {
+                    "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/logicalId"
+                  },
+                  "policy": {
+                    "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/logicalId"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "restore-test"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "target_id",
+                  "snapshot_id"
+                ],
+                "properties": {
+                  "target_id": {
+                    "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/logicalId"
+                  },
+                  "snapshot_id": {
+                    "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/logicalId"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "cancel"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "operation_id"
+                ],
+                "properties": {
+                  "operation_id": {
+                    "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/logicalId"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "commandResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "command_id",
+        "idempotency_key",
+        "command_digest",
+        "state",
+        "code",
+        "operation_id",
+        "receipt_cursor",
+        "started_at",
+        "completed_at",
+        "job_id"
+      ],
+      "properties": {
+        "schema": {
+          "const": "isy.backup.command-result/v2"
+        },
+        "command_id": {
+          "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/uuid"
+        },
+        "idempotency_key": {
+          "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/uuid"
+        },
+        "command_digest": {
+          "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/prefixedDigest"
+        },
+        "state": {
+          "enum": [
+            "SUCCEEDED",
+            "FAILED",
+            "CANCELLED",
+            "UNKNOWN"
+          ]
+        },
+        "code": {
+          "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/safeCode"
+        },
+        "operation_id": {
+          "anyOf": [
+            {
+              "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/logicalId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "receipt_cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[A-Za-z0-9_-]+$"
+        },
+        "started_at": {
+          "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/timestamp"
+        },
+        "completed_at": {
+          "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/timestamp"
+        },
+        "job_id": {
+          "enum": [
+            "production-data",
+            "revision-archive"
+          ]
+        }
+      }
+    },
+    "jobId": {
+      "enum": [
+        "production-data",
+        "revision-archive"
+      ]
+    },
+    "jobStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job_id",
+        "result",
+        "operation_id",
+        "last_attempt_at",
+        "last_success_at",
+        "next_backup_at",
+        "interval_seconds",
+        "finding_codes"
+      ],
+      "properties": {
+        "job_id": {
+          "$ref": "#/$defs/jobId"
+        },
+        "result": {
+          "enum": [
+            "PASS",
+            "WARN",
+            "FAIL",
+            "NOT_RUN"
+          ]
+        },
+        "operation_id": {
+          "anyOf": [
+            {
+              "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/logicalId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_attempt_at": {
+          "anyOf": [
+            {
+              "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_success_at": {
+          "anyOf": [
+            {
+              "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "next_backup_at": {
+          "anyOf": [
+            {
+              "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "interval_seconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "finding_codes": {
+          "type": "array",
+          "items": {
+            "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/safeCode"
+          },
+          "maxItems": 100
+        }
+      }
+    },
+    "archiveError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "correlation_id",
+        "occurred_at",
+        "phase",
+        "owner"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/safeCode"
+        },
+        "correlation_id": {
+          "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/uuid"
+        },
+        "occurred_at": {
+          "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/timestamp"
+        },
+        "phase": {
+          "const": "archive"
+        },
+        "owner": {
+          "const": "backup_service"
+        }
+      }
+    },
+    "archiveStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "protection"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "protection": {
+          "enum": [
+            "NOT_ENABLED",
+            "OFFSITE_PENDING",
+            "BACKED_UP",
+            "FAILED"
+          ]
+        },
+        "availability": {
+          "enum": [
+            "AVAILABLE",
+            "UNAVAILABLE"
+          ]
+        },
+        "integrity": {
+          "enum": [
+            "UNKNOWN",
+            "FAILED",
+            "VERIFIED"
+          ]
+        },
+        "package_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tenant_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "last_commit_at": {
+          "anyOf": [
+            {
+              "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_event_at": {
+          "anyOf": [
+            {
+              "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "last_error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/archiveError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "recovery": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "queued",
+            "running",
+            "ready",
+            "failed",
+            "expired",
+            "needs_primary_repair",
+            "last_success_at",
+            "last_error"
+          ],
+          "properties": {
+            "enabled": {
+              "const": true
+            },
+            "queued": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "running": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "ready": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "failed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "expired": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "needs_primary_repair": {
+              "type": "boolean"
+            },
+            "last_success_at": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "last_error": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^[A-Z][A-Z0-9_]{0,79}$"
+            }
+          }
+        }
+      }
+    },
+    "observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "deployment",
+        "environment",
+        "config_sha256",
+        "state",
+        "archive",
+        "jobs",
+        "installation_id",
+        "runtime_instance_id",
+        "sequence",
+        "observed_at",
+        "image",
+        "scheduler_responsive",
+        "current_operation_id",
+        "next_backup_at",
+        "capabilities"
+      ],
+      "properties": {
+        "schema": {
+          "const": "isy.backup.observation/v2"
+        },
+        "deployment": {
+          "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/logicalId"
+        },
+        "environment": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "config_sha256": {
+          "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/digest"
+        },
+        "state": {
+          "enum": [
+            "READY",
+            "DEGRADED",
+            "FAILED"
+          ]
+        },
+        "archive": {
+          "$ref": "#/$defs/archiveStatus"
+        },
+        "jobs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "items": {
+            "$ref": "#/$defs/jobStatus"
+          }
+        },
+        "installation_id": {
+          "anyOf": [
+            {
+              "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runtime_instance_id": {
+          "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/uuid"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "observed_at": {
+          "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/timestamp"
+        },
+        "image": {
+          "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/image"
+        },
+        "scheduler_responsive": {
+          "type": "boolean"
+        },
+        "current_operation_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/jobId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "next_backup_at": {
+          "anyOf": [
+            {
+              "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/capability"
+          },
+          "maxItems": 30
+        }
+      }
+    },
+    "receiptPage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "job_id",
+        "receipts",
+        "next",
+        "after"
+      ],
+      "properties": {
+        "schema": {
+          "const": "isy.backup.job-receipt-page/v2"
+        },
+        "job_id": {
+          "$ref": "#/$defs/jobId"
+        },
+        "receipts": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "https://schemas.isyreport.de/isy-backup/control/v1/protocol.schema.json#/$defs/receiptSummary"
+          }
+        },
+        "next": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "after": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

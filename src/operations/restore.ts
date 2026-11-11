@@ -16,7 +16,7 @@ export function validateRestoreOutput(config: BackupConfig, output: string): str
   if (!path.isAbsolute(output)) throw new BackupError('RESTORE_TARGET_INVALID', 2, 'restore output must be absolute', 'restore');
   const resolved = path.resolve(output);
   const protectedPaths = [config.state_directory, config.staging_directory];
-  for (const source of config.sources) if (source.type === 'filesystem') protectedPaths.push(source.root);
+  for (const source of config.sources) if ((source.type === 'filesystem' || source.type === 'vaultwarden')) protectedPaths.push(source.root);
   for (const target of config.targets) if (target.type === 'filesystem') protectedPaths.push(target.repository);
   if (protectedPaths.some((protectedPath) => overlaps(protectedPath, resolved))) {
     throw new BackupError('RESTORE_TARGET_COLLISION', 6, 'restore output overlaps a protected source, state, staging, or repository path', 'restore');

@@ -106,3 +106,15 @@ test('CLI applies configured retention and writes a separate receipt', () => {
     assert.deepEqual(args.slice(-10), ['forget', '--prune', '--group-by', '', '--keep-daily', '7', '--keep-weekly', '4', '--keep-monthly', '12']);
   } finally { value.cleanup(); }
 });
+
+
+test('CLI optional archive export provides config and writable archive/recovery mounts',()=>{
+  const value=fixture();try{
+    const output=path.join(value.root,'archive-deployment');
+    const result=invoke(['deployment','export','--archive','--output',output]);assert.equal(result.status,0,result.stderr+result.stdout);
+    const files=JSON.parse(result.stdout).files;assert.ok(files.includes('compose.archive.yml'));
+    const config=fs.readFileSync(path.join(output,'config.yml'),'utf8');assert.match(config,/enabled: true/u);assert.match(config,/directory: \/var\/lib\/isy-archive-recovery/u);
+    const compose=fs.readFileSync(path.join(output,'compose.archive.yml'),'utf8');assert.match(compose,/archive-init/u);assert.match(compose,/archive-recovery:\/var\/lib\/isy-archive-recovery/u);
+    assert.match(compose,/ISY_INSTALLATION_AGENT_BACKUP_PROTOCOL_VERSION/u);
+  }finally{value.cleanup();}
+});

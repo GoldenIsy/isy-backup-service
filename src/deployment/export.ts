@@ -13,9 +13,11 @@ const files = [
   ['scripts/put-secret.sh', 'scripts/put-secret.sh']
 ] as const;
 
-export function exportDeployment(output: string): string[] {
+export function exportDeployment(output: string, options: { archive?: boolean } = {}): string[] {
+  const selectedFiles: ReadonlyArray<readonly [string,string]> = options.archive ? [...files.filter(([,target])=>target!=='config.yml'),
+    ['config/archive-enabled-v2.example.yml','config.yml'],['compose.archive.example.yml','compose.archive.yml']] : files;
   const destination = path.resolve(output);
-  const existing = files
+  const existing = selectedFiles
     .map(([, target]) => path.join(destination, target))
     .filter((target) => fs.existsSync(target));
   if (existing.length > 0) {
@@ -23,7 +25,7 @@ export function exportDeployment(output: string): string[] {
   }
 
   const written: string[] = [];
-  for (const [source, target] of files) {
+  for (const [source, target] of selectedFiles) {
     const sourcePath = path.join(repositoryRoot, source);
     const targetPath = path.join(destination, target);
     fs.mkdirSync(path.dirname(targetPath), { recursive: true, mode: 0o755 });

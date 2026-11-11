@@ -9,7 +9,7 @@ import { writeJsonAtomic } from '../runtime/atomic.js';
 import { acquireLock } from '../runtime/lock.js';
 import { imageIdentity } from '../runtime/version.js';
 
-export async function runRetention(loaded: LoadedConfig, target: TargetConfig): Promise<RetentionReceipt> {
+export async function runRetention(loaded: LoadedConfig, target: TargetConfig, guardedOperation?: () => Promise<void>): Promise<RetentionReceipt> {
   if (!target.retention) {
     throw new BackupError('RETENTION_POLICY_REQUIRED', 2, `target ${target.id} has no retention policy`, 'invocation');
   }
@@ -19,7 +19,8 @@ export async function runRetention(loaded: LoadedConfig, target: TargetConfig): 
   let result: RetentionReceipt['result'] = 'PASS';
   let code = 'RETENTION_PASS';
   try {
-    await applyRetention(target, loaded.config.tools ?? {}, target.retention);
+    if (guardedOperation) await guardedOperation();
+    else await applyRetention(target, loaded.config.tools ?? {}, target.retention);
   } catch (error) {
     result = 'FAIL';
     code = error instanceof BackupError ? error.code : 'RETENTION_FAILED';

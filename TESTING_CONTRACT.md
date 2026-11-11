@@ -13,6 +13,17 @@ Depends on:
 - [`BACKUP_SERVICE_CONTRACT.md`](BACKUP_SERVICE_CONTRACT.md)
 - [`IMPLEMENTATION_CONTRACT.md`](IMPLEMENTATION_CONTRACT.md)
 
+The accepted [archive and separate backup extension](docs/ARCHIVE_AND_SEPARATE_BACKUPS_CONTRACT.md)
+adds F01–F12 / ARCH-01..12 small detectors and ARCH-SMOKE. Those checks are
+acceptance specifications, initially NOT RUN, and join the existing owning
+sectors when implemented. The [implementation plan](docs/ARCHIVE_AND_SEPARATE_BACKUPS_IMPLEMENTATION_PLAN.md)
+records the sixteen slices' evidence and final smoke; older backup
+coverage below does not qualify the new archive architecture.
+ARCH-01 must also prove the unchanged backup-only baseline with v1 and with
+archive omitted/disabled in v2: no archive mounts/secrets/listeners/jobs are
+required. ARCH-11 verifies no unused-archive alert. ARCH-SMOKE starts with normal
+backup-only backup/restore, then explicitly opts a separate fixture into archive.
+
 ## 1. Purpose
 
 Testing must answer whether backups remain recoverable when real dependencies,
@@ -46,6 +57,87 @@ cancellation, malformed output, bounded diagnostics, cleanup, and redaction.
 An isolated Compose environment supplies real PostgreSQL, MinIO, Restic, and
 the candidate service. It proves capture, repository operations, corruption
 detection, and restore without external provider credentials.
+
+`tests/integration/archiveCoreConsumer.test.mjs` is the opt-in cross-repository
+archive recovery detector. Its helper `tests/helpers/coreArchiveConsumer.cjs`
+loads the actual Core client/package services in an existing backend test image.
+The consumer has no network, daemon archive volume, Restic credentials or
+operator socket. It uses the actual legacy importer (including same-root retry)
+and reads synthetic revision 00/01 packages through the
+private application socket, including two permanent regeneration, two access, four terminal, one provider
+acceptance and one manual acceptance receipt, plus exact original/prepared manual
+return files. The fixture uses one accepted outcome per formal revision:
+manual00 and provider-signed01. A WorkOrder closure manifest pins both releases
+and all16 document/source/fact packages; cold recovery verifies that aggregate
+without a production WorkOrder registry.
+The real daemon runs independent encrypted
+Production Data and Revision Archive backups. After cold restore, a fresh
+consumer reads revision 00, the audit/customer receipts and signed bytes using restored minimal
+references and archive bytes.
+The detector also checks independent PASS results and sanitized aggregate
+observations. Source and resolved image identities are printed as evidence.
+
+Use the invocation in the [README](README.md); no new package runner is needed.
+Both image and Restic opt-in variables are required; absent opt-in means SKIP,
+not recovery qualification. This fixture models current files plus minimal
+references in Production Data. Native Core SQL retirement and real rendering
+have separate Core-managed detectors; this detector does not claim a real Core
+database restore, full worker lifecycle, provider round-trip or SaaS ingest.
+
+The same test file owns the opt-in ARCH-06 paired-source detector, enabled by
+`ISY_CAPTURE_TOOL_IMAGE` and `ISY_CORE_CONSUMER_IMAGE`. It starts cached images on
+`devbranch_app-network`: disposable PostgreSQL, MinIO, and the actual Core
+capture service/object fence. Source adapters run real pg_dump/catalog validation
+and rclone copy/download checking. Concurrent SQL/file writes must wait while
+paused and finish after resume. After encrypted Restic backup/readback, a dump
+restore into another database and object restore into another bucket must match
+the relational content hash. This is a small current-data mechanism fixture; it
+does not qualify the full Core schema, archive matching or SaaS ingestion.
+No new runner, image build, published port or external provider is required.
+
+The existing archive-backup integration file also owns the focused ARCH-08/10
+matching/rotation journey. With `ISY_CAPTURE_TOOL_IMAGE` (cached image) or
+`ARCHIVE_TEST_RESTIC` (existing binary), it creates two encrypted repositories,
+two production points and two archive generations. An old mismatching archive
+point is rejected; the CLI restores a matching pair, a protected-point forget is
+rejected, and policy rotation removes the obsolete archive point while leaving
+both production points and primary history unchanged. It repeats recovery after
+losing only the disposable primary archive. A code mutant bypassing the manual
+protection guard must fail the same normal assertion; mutation deletion is
+restricted to that disposable repository after the normal recovery checks.
+The backup-only scheduler and existing v1 CLI retention/restore checks provide
+the directly affected baseline; no new runner or live provider is used.
+
+The existing archive-server sector owns ARCH-09. With cached tool/Core image
+opt-ins it creates a real encrypted archive, removes one tenant's local bytes and
+uses the actual Core client to recover. It proves tenant/client ownership, READY
+readback, safe aggregate repair status and TTL cleanup while primary/offsite data
+remain unchanged. One ownership-guard mutant must fail the same access assertion.
+SaaS's existing focused UI, metrics, protocol and native PostgreSQL projection
+checks own aggregate visibility and clearing; Core's managed contract/catalog
+and revision-lookup checks own default-off selection and friendly retry guidance.
+Exact commands/results are retained in the shared checklist, not a new runner.
+
+The same existing cross-repository integration file owns ARCH-12. A tiny populated
+legacy PostgreSQL/MinIO source is transferred through the actual Core CLI and real
+archive API. The replacement keeps exact current integer/time/JSON/binary values,
+current counters and minimal references; history lookup by document code reads
+archive-only00/01. Original SQL guards/data and files remain intact. A code mutant
+omitting formal bodies from the exclusion list must produce a falsely prepared
+second disposable replacement and fail the same actual SQL absence assertion.
+Cached Debian PostgreSQL binaries/libraries are extracted only into the private
+fixture to run in the existing backend image; no install or image build. This is
+a normal source-transfer rehearsal, not live cutover or final smoke qualification.
+
+The existing cross-repository integration sector also owns final ARCH-SMOKE.
+It composes the actual migration CLI, capture/root adapter, pg_dump/rclone,
+independent encrypted backups, matching cold recovery, Core code lookup and
+isolated historic renderer for the same00 source, guarded rotation, tenant
+recovery and explicit verified fixture repair. It starts with an archive-free
+encrypted backup/restore. The SaaS native case consumes the four actual Core-
+mapped observations and proves failure/retry, repair attention/clearing and
+projection rebuild. Its source IDs/digest and final artifacts belong to the shared
+implementation memory. It is a normal devbranch proof, not release qualification.
 
 ### 2.4 Live provider qualification
 
@@ -298,3 +390,24 @@ These tests prove the local orchestration boundary, not live provider behavior,
 real restore correctness, container behavior, or external absence detection.
 Each remaining scenario moves from contract-only to executable evidence as its
 owning runtime component is implemented.
+
+## Vaultwarden local-gate qualification (2026-11-02)
+
+`tests/unit/vaultwarden.test.mjs` covers a real live WAL database, attachment
+capture, invalid/missing assets and sends, empty vault rejection, symlinks,
+source/restore collision guards, and concurrent commits followed by a stable
+snapshot. The source deadline was also exercised with a continuously writing
+database; it failed closed with `VAULTWARDEN_CAPTURE_TIMEOUT`.
+
+`monitor/test_watchdog.py` checks never-started/missing and wrong-identity
+heartbeats, future/stale evidence, independent target freshness, restore-test
+failure, missed schedule across restarts, hung operations, exact-incident email
+authorization, email loss after initial notification, and recovery.
+
+The deployment-owned `tests/test-container-backup.py` qualifies the real Caddy
+and watchdog images with controlled SMTP acceptance/rejection, missing heartbeat,
+stale destination, missed schedule, recovery and a stopped watchdog. It uses
+synthetic data on a temporary Docker network. Live provider acceptance requires
+all three destinations to pass full read-data checking, isolated Vaultwarden
+restoration, and Mailcow's mailbox-delivery evidence. This local-only deployment
+explicitly does not claim the external-host absence scenario MON-001.

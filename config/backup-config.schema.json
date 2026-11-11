@@ -31,7 +31,9 @@
         "heartbeat_interval_seconds": { "type": "integer", "minimum": 5, "maximum": 300 },
         "run_on_start": { "type": "boolean" },
         "listen_address": { "enum": ["127.0.0.1", "0.0.0.0"] },
-        "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "status_token_file": { "$ref": "#/$defs/absolutePath" },
+        "apply_retention": { "type": "boolean" }
       }
     },
     "control": {
@@ -85,6 +87,7 @@
       "items": {
         "oneOf": [
           { "$ref": "#/$defs/filesystemSource" },
+          { "$ref": "#/$defs/vaultwardenSource" },
           { "$ref": "#/$defs/postgresSource" },
           { "$ref": "#/$defs/s3Source" }
         ]
@@ -111,6 +114,17 @@
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "type": { "const": "filesystem" },
+        "required": { "type": "boolean" },
+        "root": { "$ref": "#/$defs/absolutePath" }
+      }
+    },
+    "vaultwardenSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "type", "required", "root"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "type": { "const": "vaultwarden" },
         "required": { "type": "boolean" },
         "root": { "$ref": "#/$defs/absolutePath" }
       }

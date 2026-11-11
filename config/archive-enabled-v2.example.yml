@@ -1,0 +1,86 @@
+# Explicit opt-in target example; does not migrate or activate a live deployment.
+schema: isy.backup.config/v2
+deployment: example-service
+environment: production
+state_directory: /var/lib/isy-backup
+staging_directory: /var/lib/isy-backup-staging
+archive:
+  enabled: true
+  root: /data/archive
+  socket: /run/isy-archive/application.sock
+  max_unprotected_age_seconds: 86400
+  recovery:
+    directory: /var/lib/isy-archive-recovery
+    target_id: offsite
+    ttl_seconds: 3600
+    max_requests: 32
+  clients:
+    - id: application
+      token_file: /run/secrets/archive-application-token
+      tenants: [example-tenant]
+control:
+  enabled: true
+  socket: /run/isy-backup/backup.sock
+  owner_uid: 1000
+  group_gid: 1001
+  mode: "0660"
+  installation_id_file: /run/isy-backup/installation-id
+  max_receipt_page_size: 25
+  allowed_commands: [backup, repository-check, read-data-check, restore-test, cancel]
+service:
+  heartbeat_interval_seconds: 30
+  run_on_start: false
+  listen_address: 127.0.0.1
+  port: 8080
+  # Enable after the application exports production roots and restore policy is configured:
+  # apply_retention: true
+jobs:
+  - id: production-data
+    # When current DB/files require one recovery point, configure the application's
+    # qualified capture endpoint (implementation contract section7.5):
+    # consistency:
+    #   strategy: quiesced
+    #   socket: /run/isyreport/backup-capture.sock
+    #   token_file: /run/secrets/capture-token
+    #   max_pause_seconds: 1800
+    #   archive_references: true # Core: immutable recovery requirements
+    interval_seconds: 86400
+    sources:
+      - id: current-files
+        type: filesystem
+        required: true
+        root: /data/application
+    targets:
+      - id: offsite
+        type: rclone
+        required: true
+        repository: "rclone:deployment-cloud:backup-v2/Production Data"
+        password_file: /run/secrets/production-restic-password
+        cache_directory: /var/cache/isy-backup/production
+        verification: read-data
+        retention: { keep_daily: 7, keep_weekly: 4 }
+        environment_file_references:
+          RCLONE_CONFIG: /run/secrets/offsite-rclone.conf
+  - id: revision-archive
+    interval_seconds: 86400
+    restore_test:
+      enabled: true
+      directory: /var/lib/isy-backup/restore-tests/archive
+      interval_seconds: 86400
+      target_id: offsite
+    sources:
+      - id: archive
+        type: filesystem
+        required: true
+        root: /data/archive
+    targets:
+      - id: offsite
+        type: rclone
+        required: true
+        repository: "rclone:deployment-cloud:backup-v2/Revision Archive"
+        password_file: /run/secrets/archive-restic-password
+        cache_directory: /var/cache/isy-backup/archive
+        verification: read-data
+        retention: { keep_daily: 7, keep_weekly: 4, keep_monthly: 3, keep_yearly: 3 }
+        environment_file_references:
+          RCLONE_CONFIG: /run/secrets/offsite-rclone.conf

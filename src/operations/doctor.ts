@@ -24,7 +24,7 @@ export async function doctor(config: BackupConfig): Promise<DoctorResult> {
     tools.set('pg_dump', { binary: config.tools?.pg_dump ?? 'pg_dump', args: ['--version'] });
     tools.set('pg_restore', { binary: config.tools?.pg_restore ?? 'pg_restore', args: ['--version'] });
   }
-  if (config.sources.some((source) => source.type === 's3')) {
+  if (config.sources.some((source) => source.type === 's3') || config.targets.some((target) => target.type === 'rclone')) {
     tools.set('rclone', { binary: config.tools?.rclone ?? 'rclone', args: ['version'] });
   }
   for (const [name, { binary, args }] of tools) {

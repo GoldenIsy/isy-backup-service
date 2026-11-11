@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { captureVaultwarden } from '../adapters/sources/vaultwarden.js';
 import { captureFilesystem } from '../adapters/sources/filesystem.js';
 import { capturePostgres } from '../adapters/sources/postgres.js';
 import { captureS3 } from '../adapters/sources/s3.js';
@@ -14,6 +15,7 @@ import { ensurePrivateDirectory, writeJsonAtomic } from '../runtime/atomic.js';
 import { appendJournal } from '../runtime/journal.js';
 import { acquireLock } from '../runtime/lock.js';
 import { imageIdentity } from '../runtime/version.js';
+import type { CaptureBoundary } from '../runtime/captureBoundary.js';
 
 function finding(code: string, phase: string, detail: string, nextAction: string): Finding {
   return { code, phase, owner: 'isy-backup-agent', detail: detail.slice(0, 4096), next_action: nextAction };
@@ -22,6 +24,7 @@ function finding(code: string, phase: string, detail: string, nextAction: string
 async function captureSource(source: SourceConfig, directory: string, config: LoadedConfig): Promise<CapturedSource> {
   ensurePrivateDirectory(directory);
   if (source.type === 'filesystem') return captureFilesystem(source, directory);
+  if (source.type === 'vaultwarden') return await captureVaultwarden(source, directory);
   if (source.type === 'postgres') return await capturePostgres(source, directory, config.config.tools);
   return await captureS3(source, directory, config.config.tools);
 }
@@ -31,6 +34,7 @@ export async function runBackup(
   now = new Date(),
   trigger: 'schedule' | 'local-manual' | 'control-plane' | 'recovery' = 'local-manual',
   signal?: AbortSignal,
+  boundary?: CaptureBoundary,
 ): Promise<BackupReceipt> {
   const { config } = loaded;
   const backupSetId = createBackupSetId(config.deployment, now);
@@ -45,16 +49,21 @@ export async function runBackup(
     if (signal?.aborted) throw new BackupError('COMMAND_CANCELLED', 7, 'backup operation was cancelled', 'control');
     appendJournal(config.state_directory, backupSetId, 'PREFLIGHT_PASSED');
     appendJournal(config.state_directory, backupSetId, 'CAPTURE_RUNNING');
-    for (const source of config.sources) {
-      try {
-        sources.push(await captureSource(source, path.join(staging, 'sources', source.id), loaded));
-        if (signal?.aborted) throw new BackupError('COMMAND_CANCELLED', 7, 'backup operation was cancelled', 'control');
-      } catch (error) {
-        if (signal?.aborted) throw new BackupError('COMMAND_CANCELLED', 7, 'backup operation was cancelled', 'control');
-        const itemFinding = finding('SOURCE_CAPTURE_FAILED', 'capture', errorMessage(error), 'Inspect the source dependency and retained staging data.');
-        findings.push(itemFinding);
-        sources.push({ id: source.id, type: source.type, required: source.required, result: 'FAIL', artifact: null, sha256: null, bytes: 0, finding: itemFinding });
+    try {
+      await boundary?.enter();
+      for (const source of config.sources) {
+        try {
+          sources.push(await captureSource(source, path.join(staging, 'sources', source.id), loaded));
+          if (signal?.aborted) throw new BackupError('COMMAND_CANCELLED', 7, 'backup operation was cancelled', 'control');
+        } catch (error) {
+          if (signal?.aborted) throw new BackupError('COMMAND_CANCELLED', 7, 'backup operation was cancelled', 'control');
+          const itemFinding = finding('SOURCE_CAPTURE_FAILED', 'capture', errorMessage(error), 'Inspect the source dependency and retained staging data.');
+          findings.push(itemFinding);
+          sources.push({ id: source.id, type: source.type, required: source.required, result: 'FAIL', artifact: null, sha256: null, bytes: 0, finding: itemFinding });
+        }
       }
+    } finally {
+      await boundary?.release();
     }
     appendJournal(config.state_directory, backupSetId, 'CAPTURE_VALIDATED');
     const manifest = {
@@ -63,6 +72,7 @@ export async function runBackup(
       deployment: config.deployment,
       environment: config.environment,
       captured_at: new Date().toISOString(),
+      ...(boundary ? { consistency: boundary.evidence() } : {}),
       sources
     };
     writeJsonAtomic(path.join(staging, 'manifest.json'), manifest);

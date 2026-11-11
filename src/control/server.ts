@@ -14,6 +14,7 @@ export interface ControlServerOptions {
   maximumConnections?: number;
   evidenceStore: EvidenceStore;
   commandService?: ControlCommandService;
+  requestHandler?: http.RequestListener;
 }
 
 export interface ControlServerHandle {
@@ -233,7 +234,7 @@ export async function startControlServer(options: ControlServerOptions): Promise
   prepareFinalSocket(options.socketPath, options.ownerUid, options.groupGid, mode);
   const temporary = `${options.socketPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
   if (Buffer.byteLength(temporary) > 107) throw new Error('control socket path leaves no room for atomic temporary name');
-  const server = http.createServer(createHandler(options));
+  const server = http.createServer(options.requestHandler ?? createHandler(options));
   server.maxConnections = options.maximumConnections ?? 16;
   server.headersTimeout = 5_000;
   server.requestTimeout = 5_000;

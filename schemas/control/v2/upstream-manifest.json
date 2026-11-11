@@ -1,0 +1,7 @@
+{
+  "schema": "isy.backup.control-protocol-upstream-manifest/v2",
+  "files": {
+    "protocol.schema.json": "sha256:ee0ad91ccd8c7be2fd67b55d3878caaa460c581a3593ad98419575f45bac62f0",
+    "payload-fixtures.json": "sha256:c5fbdd1c6f020c6fc79096d52faa212437f211458a6e13ce5bb7c1328c044315"
+  }
+}

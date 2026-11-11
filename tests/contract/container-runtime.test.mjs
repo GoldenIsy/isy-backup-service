@@ -3,6 +3,16 @@ import fs from 'node:fs';
 import test from 'node:test';
 import { parse } from 'yaml';
 
+test('archive deployment bundle is staged before the runtime image copies it', () => {
+  const dockerfile = fs.readFileSync(new URL('../../Dockerfile', import.meta.url), 'utf8');
+  const buildStage = dockerfile.split(/^FROM /mu)[1];
+  const staged = buildStage.split('\n').filter(line => line.startsWith('COPY '))
+    .flatMap(line => line.split(/\s+/u).slice(1, -1));
+  assert.ok(staged.includes('compose.archive.example.yml'),
+    'runtime COPY --from=build requires the archive companion in the build stage');
+  assert.match(dockerfile, /COPY --from=build --chown=node:node \/app\/compose\.archive\.example\.yml \.\/compose\.archive\.example\.yml/u);
+});
+
 test('runtime image carries the PostgreSQL 16 client required by supported deployments', () => {
   const dockerfile = fs.readFileSync(new URL('../../Dockerfile', import.meta.url), 'utf8');
   assert.match(dockerfile, /ARG POSTGRES_CLIENT_VERSION=16\./u);

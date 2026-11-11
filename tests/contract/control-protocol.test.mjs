@@ -111,3 +111,20 @@ test('valid local payloads contain no secret, path, URL, raw output, or customer
     assert.equal(validText.includes(`\"${forbidden}\"`), false, forbidden);
   }
 });
+
+test('job-scoped v2 schema accepts pinned examples and excludes private archive payloads', () => {
+  const jobs = JSON.parse(fs.readFileSync('schemas/control/v2/protocol.schema.json', 'utf8'));
+  const examples = JSON.parse(fs.readFileSync('schemas/control/v2/payload-fixtures.json', 'utf8'));
+  const pinned = JSON.parse(fs.readFileSync('schemas/control/v2/upstream-manifest.json', 'utf8'));
+  ajv.addSchema(jobs);
+  for (const [name, hash] of Object.entries(pinned.files)) {
+    assert.equal('sha256:' + crypto.createHash('sha256').update(fs.readFileSync('schemas/control/v2/' + name)).digest('hex'), hash);
+  }
+  for (const item of examples.payloads) {
+    const valid = ajv.getSchema(jobs.$id + '#/$defs/' + item.definition);
+    assert.equal(valid(item.valid), true, JSON.stringify(valid.errors));
+  }
+  const observation = clone(examples.payloads.find(item => item.definition === 'observation').valid);
+  observation.archive.repository_path = '/private/provider';
+  assert.equal(ajv.getSchema(jobs.$id + '#/$defs/observation')(observation), false);
+});

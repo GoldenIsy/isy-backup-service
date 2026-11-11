@@ -1,3 +1,6 @@
+import type { LoadedJobConfig } from '../config/jobs.js';
+import { verifyArchiveCapture } from '../archive/capture.js';
+import { validateVaultwarden } from '../adapters/sources/vaultwarden.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -68,7 +71,7 @@ async function verifyPostgres(loaded:LoadedConfig,dump:string,database:string):P
   if(query.exitCode!==0||!/^\s*[0-9]+\s*$/u.test(query.stdout))throw new BackupError('RESTORE_TEST_POSTGRES_INVARIANT_FAILED',6,'PostgreSQL restore invariant failed','restore-test');
 }
 
-export async function runRestoreTest(loaded:LoadedConfig,commandId:string=crypto.randomUUID(),expected?:{targetId:string;snapshotId:string},signal?:AbortSignal):Promise<ReceiptSummary>{
+export async function runRestoreTest(loaded:LoadedJobConfig,commandId:string=crypto.randomUUID(),expected?:{targetId:string;snapshotId:string},signal?:AbortSignal):Promise<ReceiptSummary>{
   const policy=loaded.config.restore_test;if(!policy?.enabled)throw new BackupError('RESTORE_TEST_DISABLED',2,'restore testing is disabled','restore-test');
   const target=loaded.config.targets.find((item)=>item.id===policy.target_id);if(!target)throw new BackupError('RESTORE_TEST_TARGET_UNAVAILABLE',2,'restore target is unavailable','restore-test');
   const store=new EvidenceStore(loaded.config.state_directory);const snapshot=latestSnapshot(store,target.id);const startedAt=new Date().toISOString();
@@ -85,7 +88,7 @@ export async function runRestoreTest(loaded:LoadedConfig,commandId:string=crypto
     if(manifest.schema!=='isy.backup.manifest/v1'||manifest.backup_set_id!==snapshot.backupSetId||!Array.isArray(manifest.sources))throw new BackupError('RESTORE_TEST_MANIFEST_INVALID',6,'restored manifest is invalid','restore-test');
     for(const source of loaded.config.sources){const observed=manifest.sources.find((item)=>item.id===source.id&&item.type===source.type&&item.result==='PASS');if(!observed)throw new BackupError('RESTORE_TEST_SOURCE_MISSING',6,'a configured source is missing','restore-test');const directory=path.join(backupRoot,'sources',source.id);
       if(source.type==='postgres'){const dump=path.join(directory,'database.dump');if(sha256(fs.readFileSync(dump))!==observed.sha256)throw new BackupError('RESTORE_TEST_POSTGRES_HASH_FAILED',6,'PostgreSQL archive hash differs','restore-test');const verifier=policy.postgres_verifier!;database=`${verifier.database_prefix}_${commandId.replaceAll('-','').slice(0,20)}`;await verifyPostgres(loaded,dump,database);if(signal?.aborted)throw new BackupError('COMMAND_CANCELLED',7,'restore test was cancelled','control');}
-      else {const inventory=JSON.parse(fs.readFileSync(path.join(directory,'inventory.json'),'utf8')) as {entries?:unknown};const artifact=path.join(directory,source.type==='filesystem'?'files':'objects');const actual=files(artifact);if(JSON.stringify(inventory.entries)!==JSON.stringify(actual)||sha256(JSON.stringify(actual))!==observed.sha256)throw new BackupError('RESTORE_TEST_INVENTORY_FAILED',6,'restored source inventory differs','restore-test');}
+      else {const inventory=JSON.parse(fs.readFileSync(path.join(directory,'inventory.json'),'utf8')) as {entries?:unknown};const artifact=path.join(directory,source.type==='s3'?'objects':'files');const actual=files(artifact);if(JSON.stringify(inventory.entries)!==JSON.stringify(actual)||sha256(JSON.stringify(actual))!==observed.sha256)throw new BackupError('RESTORE_TEST_INVENTORY_FAILED',6,'restored source inventory differs','restore-test');if(source.type==='vaultwarden')validateVaultwarden(artifact);if(loaded.jobId==='revision-archive')verifyArchiveCapture(artifact);}
     }
   }catch(error){state=signal?.aborted?'CANCELLED':'FAIL';code=signal?.aborted?'COMMAND_CANCELLED':error instanceof BackupError?error.code:'RESTORE_TEST_FAILED';}
   if(database&&policy.postgres_verifier){const verifier=policy.postgres_verifier;let cleaned=false;for(let attempt=1;attempt<=3;attempt+=1){const drop=await runCommand(loaded.config.tools?.psql??'psql',['--host',verifier.host,'--port',String(verifier.port),'--username',verifier.username,'--dbname',verifier.maintenance_database,'--set','ON_ERROR_STOP=1','--command',`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`],{env:{PGPASSFILE:verifier.password_file},timeoutMs:5*60_000});if(drop.exitCode===0){cleaned=true;break;}if(attempt<3)await new Promise((resolve)=>setTimeout(resolve,500));}if(!cleaned){state='FAIL';code='RESTORE_TEST_CLEANUP_FAILED';}}

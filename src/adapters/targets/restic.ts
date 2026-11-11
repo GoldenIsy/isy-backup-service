@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { readSecret } from '../../config/load.js';
 import { BackupError } from '../../domain/errors.js';
 import type { RetentionPolicy, TargetConfig, TargetResult, ToolConfig } from '../../domain/types.js';
@@ -12,7 +13,7 @@ interface ResticContext {
   redact: (value: string) => string;
 }
 
-function context(target: TargetConfig, tools: ToolConfig = {}): ResticContext {
+function context(target: TargetConfig, tools: ToolConfig = {}, maximumOutput = 64 * 1024): ResticContext {
   const secrets = credentialValuesFromText(readSecret(target.password_file));
   const resticCache = `${target.cache_directory}/restic`;
   const rcloneCache = `${target.cache_directory}/rclone`;
@@ -41,13 +42,13 @@ function context(target: TargetConfig, tools: ToolConfig = {}): ResticContext {
     env,
     // Child output is already capped by runCommand. Keep complete bounded JSON
     // for machine-readable Restic commands; caller-facing errors are trimmed.
-    redact: createRedactor(secrets, 64 * 1024)
+    redact: createRedactor(secrets, maximumOutput)
   };
 }
 
-async function execute(target: TargetConfig, tools: ToolConfig, args: string[], timeoutMs = 30 * 60_000): Promise<CommandResult> {
-  const command = context(target, tools);
-  return await runCommand(command.binary, [...command.args, ...args], { env: command.env, redact: command.redact, timeoutMs });
+async function execute(target: TargetConfig, tools: ToolConfig, args: string[], timeoutMs = 30 * 60_000, outputLimitBytes = 64 * 1024): Promise<CommandResult> {
+  const command = context(target, tools, outputLimitBytes);
+  return await runCommand(command.binary, [...command.args, ...args], { env: command.env, redact: command.redact, timeoutMs, outputLimitBytes });
 }
 
 function assertPassed(result: CommandResult, code: string, exitCode: number, action: string): void {
@@ -126,8 +127,8 @@ export async function listSnapshots(target: TargetConfig, tools: ToolConfig = {}
   }
 }
 
-export async function restoreSnapshot(target: TargetConfig, tools: ToolConfig, snapshotId: string, output: string): Promise<void> {
-  const result = await execute(target, tools, ['restore', snapshotId, '--target', output], 60 * 60_000);
+export async function restoreSnapshot(target: TargetConfig, tools: ToolConfig, snapshotId: string, output: string, include: string[] = []): Promise<void> {
+  const result = await execute(target, tools, ['restore', snapshotId, '--target', output, ...include.flatMap(value=>['--include',value])], 60 * 60_000);
   assertPassed(result, 'TARGET_RESTORE_FAILED', 6, `target ${target.id} restore`);
 }
 
@@ -139,7 +140,7 @@ export async function forgetSnapshot(target: TargetConfig, tools: ToolConfig, sn
   assertPassed(result, 'TARGET_FORGET_FAILED', 6, `target ${target.id} snapshot deletion`);
 }
 
-export async function applyRetention(target: TargetConfig, tools: ToolConfig, policy: RetentionPolicy): Promise<void> {
+function retentionArguments(policy: RetentionPolicy): string[] {
   const options: string[] = [];
   const numeric: Array<[keyof RetentionPolicy, string]> = [
     ['keep_hourly', '--keep-hourly'],
@@ -153,8 +154,58 @@ export async function applyRetention(target: TargetConfig, tools: ToolConfig, po
     if (typeof value === 'number') options.push(option, String(value));
   }
   if (policy.keep_within) options.push('--keep-within', policy.keep_within);
+  return options;
+}
+
+export async function applyRetention(target: TargetConfig, tools: ToolConfig, policy: RetentionPolicy): Promise<void> {
+  const options = retentionArguments(policy);
   // Each deployment owns a dedicated repository. Disable Restic's default
   // host/path grouping because containers and staging paths are ephemeral.
   const result = await execute(target, tools, ['forget', '--prune', '--group-by', '', ...options], 60 * 60_000);
   assertPassed(result, 'TARGET_RETENTION_FAILED', 6, `target ${target.id} retention`);
+}
+
+
+export interface RecoverySnapshot { id: string; time: string; paths: string[]; tags: string[]; hostname: string }
+
+/** Complete dedicated-repository inventory for recovery/retention, not UI paging. */
+export async function recoverySnapshots(target: TargetConfig, tools: ToolConfig = {}): Promise<RecoverySnapshot[]> {
+  const result = await execute(target, tools, ['snapshots', '--json'], 5 * 60_000, 32 * 1024 * 1024);
+  assertPassed(result, 'TARGET_LIST_FAILED', 6, 'recovery snapshot inventory');
+  try {
+    const records = JSON.parse(result.stdout) as RecoverySnapshot[];
+    if (!Array.isArray(records) || records.some(item => !/^[a-f0-9]{64}$/u.test(item.id)
+      || !Number.isFinite(Date.parse(item.time)) || !Array.isArray(item.paths) || item.paths.length !== 1
+      || !item.paths.every(value => typeof value === 'string' && value.startsWith('/') && path.posix.normalize(value)===value)
+      || !Array.isArray(item.tags) || !item.tags.every(value => typeof value === 'string'))) throw new Error();
+    return records.sort((a,b) => Date.parse(b.time)-Date.parse(a.time) || a.id.localeCompare(b.id));
+  } catch { throw new BackupError('RECOVERY_CATALOG_INVALID', 6, 'repository recovery inventory is invalid', 'restore'); }
+}
+
+export async function snapshotJson(target: TargetConfig, tools: ToolConfig, snapshot: RecoverySnapshot, relative: string): Promise<unknown> {
+  if (relative.startsWith('/') || relative.split('/').includes('..')) throw new BackupError('RECOVERY_PATH_INVALID', 6, 'recovery metadata path is invalid', 'restore');
+  const file = snapshot.paths[0]!.replace(/\/$/u, '') + '/' + relative;
+  const result = await execute(target, tools, ['dump', snapshot.id, file], 5 * 60_000, 32 * 1024 * 1024);
+  assertPassed(result, 'RECOVERY_METADATA_UNAVAILABLE', 6, 'encrypted recovery metadata read');
+  try { return JSON.parse(result.stdout) as unknown; }
+  catch { throw new BackupError('RECOVERY_METADATA_INVALID', 6, 'encrypted recovery metadata is invalid', 'restore'); }
+}
+
+export async function retentionCandidates(target: TargetConfig, tools: ToolConfig, policy: RetentionPolicy): Promise<string[]> {
+  const result = await execute(target, tools, ['forget', '--dry-run', '--json', '--group-by', '', ...retentionArguments(policy)], 5 * 60_000, 32 * 1024 * 1024);
+  assertPassed(result, 'TARGET_RETENTION_FAILED', 6, 'retention preview');
+  try {
+    const groups = JSON.parse(result.stdout) as Array<{ remove?: Array<{ id: string }> }>;
+    if (!Array.isArray(groups)) throw new Error();
+    const ids = groups.flatMap(group => group.remove ?? []).map(item => item.id);
+    if (ids.some(id => !/^[a-f0-9]{64}$/u.test(id))) throw new Error();
+    return [...new Set(ids)];
+  } catch { throw new BackupError('RETENTION_PREVIEW_INVALID', 6, 'retention preview is invalid', 'retention'); }
+}
+
+export async function forgetSnapshots(target: TargetConfig, tools: ToolConfig, ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  if (ids.some(id => !/^[a-f0-9]{64}$/u.test(id))) throw new BackupError('SNAPSHOT_ID_INVALID', 2, 'immutable snapshot identities are required', 'target');
+  const result = await execute(target, tools, ['forget', ...ids, '--prune'], 60 * 60_000);
+  assertPassed(result, 'TARGET_FORGET_FAILED', 6, 'guarded snapshot rotation');
 }

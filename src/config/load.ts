@@ -21,13 +21,13 @@ function isWithin(parent: string, child: string): boolean {
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
 
-function assertSeparate(first: string, second: string, description: string): void {
+export function assertSeparate(first: string, second: string, description: string): void {
   if (isWithin(first, second) || isWithin(second, first)) {
     throw new BackupError('CONFIG_INVALID', 2, `${description} must not overlap`, 'config');
   }
 }
 
-function validateSecretFile(secretPath: string, field: string): void {
+export function validateSecretFile(secretPath: string, field: string): void {
   let stat: fs.Stats;
   try {
     stat = fs.lstatSync(secretPath);
@@ -44,6 +44,7 @@ function validateSecretFile(secretPath: string, field: string): void {
 }
 
 function validateSemantics(config: BackupConfig): void {
+  if (config.service?.status_token_file) validateSecretFile(config.service.status_token_file, 'service.status_token_file');
   const sourceIds = new Set<string>();
   const targetIds = new Set<string>();
   for (const source of config.sources) {
@@ -56,7 +57,7 @@ function validateSemantics(config: BackupConfig): void {
         throw new BackupError('CONFIG_INVALID', 2, `source ${source.id} remote must not embed credentials`, 'config');
       }
     }
-    if (source.type === 'filesystem') {
+    if ((source.type === 'filesystem' || source.type === 'vaultwarden')) {
       assertSeparate(source.root, config.state_directory, `source ${source.id} and state_directory`);
       assertSeparate(source.root, config.staging_directory, `source ${source.id} and staging_directory`);
     }
@@ -81,7 +82,7 @@ function validateSemantics(config: BackupConfig): void {
         throw new BackupError('CONFIG_INVALID', 2, `filesystem target ${target.id} repository must be absolute`, 'config');
       }
       for (const source of config.sources) {
-        if (source.type === 'filesystem') assertSeparate(source.root, target.repository, `source ${source.id} and target ${target.id}`);
+        if ((source.type === 'filesystem' || source.type === 'vaultwarden')) assertSeparate(source.root, target.repository, `source ${source.id} and target ${target.id}`);
       }
     }
   }
@@ -89,14 +90,14 @@ function validateSemantics(config: BackupConfig): void {
     if (!config.targets.some((target) => target.id === config.restore_test?.target_id)) throw new BackupError('CONFIG_INVALID', 2, 'restore_test target_id is not configured', 'config');
     assertSeparate(config.restore_test.directory, config.state_directory, 'restore_test directory and state_directory');
     assertSeparate(config.restore_test.directory, config.staging_directory, 'restore_test directory and staging_directory');
-    for (const source of config.sources) if (source.type === 'filesystem') assertSeparate(config.restore_test.directory, source.root, `restore_test directory and source ${source.id}`);
+    for (const source of config.sources) if ((source.type === 'filesystem' || source.type === 'vaultwarden')) assertSeparate(config.restore_test.directory, source.root, `restore_test directory and source ${source.id}`);
     for (const target of config.targets) if (target.type === 'filesystem') assertSeparate(config.restore_test.directory, target.repository, `restore_test directory and target ${target.id}`);
     if (config.sources.some((source) => source.type === 'postgres') && !config.restore_test.postgres_verifier) throw new BackupError('CONFIG_INVALID', 2, 'PostgreSQL restore tests require an isolated verifier', 'config');
     if (config.restore_test.postgres_verifier) validateSecretFile(config.restore_test.postgres_verifier.password_file, 'restore_test.postgres_verifier.password_file');
   }
 }
 
-export function loadConfig(configPath: string): LoadedConfig {
+export function readConfigCandidate(configPath: string): unknown {
   if (!path.isAbsolute(configPath)) throw new BackupError('CONFIG_INVALID', 2, 'configuration path must be absolute', 'config');
   let source: string;
   try {
@@ -108,7 +109,10 @@ export function loadConfig(configPath: string): LoadedConfig {
   if (document.errors.length > 0) {
     throw new BackupError('CONFIG_INVALID', 2, `configuration YAML is invalid: ${document.errors[0]?.message ?? 'parse error'}`, 'config');
   }
-  const candidate: unknown = document.toJS({ maxAliasCount: 0 });
+  return document.toJS({ maxAliasCount: 0 });
+}
+
+export function validateConfigCandidate(candidate: unknown): LoadedConfig {
   if (!validateSchema(candidate)) {
     const detail = validateSchema.errors?.map((error) => `${error.instancePath || '/'} ${error.message ?? 'is invalid'}`).join('; ');
     throw new BackupError('CONFIG_INVALID', 2, `configuration schema rejected: ${detail ?? 'unknown error'}`, 'config');
@@ -117,7 +121,11 @@ export function loadConfig(configPath: string): LoadedConfig {
   return { config: candidate, sha256: sha256(canonicalJson(candidate)) };
 }
 
-function canonicalJson(value: unknown): string {
+export function loadConfig(configPath: string): LoadedConfig {
+  return validateConfigCandidate(readConfigCandidate(configPath));
+}
+
+export function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   if (value !== null && typeof value === 'object') {
     return `{${Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`).join(',')}}`;

@@ -12,6 +12,17 @@ Depends on: [`BACKUP_SERVICE_CONTRACT.md`](BACKUP_SERVICE_CONTRACT.md)
 
 Testing authority: [`TESTING_CONTRACT.md`](TESTING_CONTRACT.md)
 
+The accepted [archive and separate backup extension](docs/ARCHIVE_AND_SEPARATE_BACKUPS_CONTRACT.md)
+owns the planned v2 multi-job coordinator, writable local archive boundary,
+private application interface, source separation and S01–S06 implementation
+phases. The [detailed plan](docs/ARCHIVE_AND_SEPARATE_BACKUPS_IMPLEMENTATION_PLAN.md)
+owns the sixteen S01a–S06b slices and execution memory.
+Archive is an optional capability, disabled unless configuration explicitly
+enables it. Gate its writable volume, application routes, jobs, credentials and
+monitoring as one capability; existing backup-only consumers need none of them.
+It explicitly amends the corresponding v1 decisions below; v1 runtime
+and migration admission remain unchanged until that extension is implemented.
+
 ## 1. Purpose and authority
 
 This contract defines how the Isy Backup Service is implemented. The product
@@ -338,6 +349,39 @@ and qualified strategy:
 The deployment adapter owns consistency entry and exit. It cannot use the
 Docker socket. Failure to resume a quiesced application is critical even if
 capture succeeded.
+
+Configured v2 jobs now support `consistency: { strategy: quiesced, socket,
+token_file, max_pause_seconds }`. It is omitted by default and adds no dependency
+to existing v1 or unconfigured v2 consumers. The application socket uses bearer
+file authentication and JSON POST `/v1/captures` and `/v1/captures/resume`.
+Both requests carry `schema: isy.backup.capture/v1`, a unique UUID `capture_id`
+and `lease_seconds`; acknowledgements contain exactly `schema`, the same
+`capture_id` and `state: PAUSED` or `RESUMED` respectively. The application owns
+the bounded pause lease and must automatically release it if the caller dies.
+It must reject completion after lease expiry instead of returning RESUMED for
+a capture that lost its pause. Resume is idempotent for the capture identity.
+
+The coordinator enters before capturing sources and attempts resume in finally,
+including after failed entry/capture. Confirmed resume precedes all target uploads.
+The staged manifest records the acknowledged strategy/state/capture identity.
+For an archive-enabled production job, `consistency.archive_references: true`
+also requests POST `/v1/captures/archive-references` before capturing sources,
+with the same request identity/authentication. While that capture is paused,
+the application returns exactly `{schema: isy.archive.requirements/v1,
+capture_id, roots: [{tenant_id, root}]}`. Roots are immutable lowercase SHA-256
+package fingerprints owned by the tenant; payloads, credentials and application
+catalogs are excluded. The coordinator validates the response and includes
+`archive_requirements` (schema/roots) under manifest.consistency. Invalid or
+unavailable requirements fail the job with CAPTURE_REFERENCES_FAILED and still
+attempt resume. The option requires the enabled production-data archive job.
+It is off for backup-only and generic consumers that do not select it.
+Recording dependencies alone does not qualify archive pairing/rotation; those
+operations must check them against a restored verified archive capture.
+Failure to confirm pause/resume prevents target upload and produces safe
+CAPTURE_PAUSE_FAILED/CAPTURE_RESUME_FAILED job status through existing telemetry.
+The focused devbranch ARCH-06 fixture qualifies the actual Core write pause and
+PostgreSQL/MinIO recovery with synthetic current data. Full Core business-schema
+recovery, archive pairing and rotation are separately qualified by their owners.
 
 ### 7.6 Target adapter
 
@@ -739,3 +783,87 @@ Deferred unless a concrete deployment requires it:
 
 Deferred work must extend versioned adapters and schemas rather than bypassing
 this contract.
+
+## Vaultwarden source and local authorization extension (2026-11-02)
+
+The implemented `vaultwarden` source configuration has `id`, `type`, `required`
+and read-only `root`, with the same source/state/repository/restore collision
+rules as filesystem sources. Node's pinned SQLite backup API captures the
+running WAL database. Data-version changes or differing before/copy/after file
+inventories reject a capture attempt; three attempts and a 60-second SQLite
+snapshot deadline bound contention. Captured databases are converted to DELETE
+journal mode, integrity checked, and validated against attachment/send files.
+This is a stable-window strategy, not an atomic filesystem snapshot or a claim
+of write quiescence. The owning deployment qualifies it with concurrent-write
+and isolated restore tests. Database contents and configuration never enter
+capture diagnostics. Restore validation repeats the application invariants.
+
+Optional `service.status_token_file` authenticates private HTTP status requests;
+optional `service.apply_retention` enables receipt-backed retention after a
+passing backup with no runtime findings. Restore-proof heartbeat fields are
+bound to the current configuration and configured restore-test target.
+
+Vaultwarden's owner overrides the preferred external-monitor topology for
+that deployment only. Its separate local watchdog owns email and authorizes
+private HTTP ingress. A healthy backup permits access. With unhealthy backup
+protection, access requires successful SMTP submission for that exact incident
+plus a currently accepted recipient envelope route. Missing/stale watchdog
+verdicts, failure of both protection and email, and unavailable authorization
+upstream block access. No Docker socket or cloud secrets reach the watchdog.
+A whole-host outage remains undetectable until the host returns; no remote
+absence-detection guarantee is claimed. The Vaultwarden runbook owns this
+explicit tradeoff and operator recovery.
+
+
+## Archive-enabled matching recovery and guarded retention
+
+The extension's F08/F10 implementation reads recovery metadata directly from the
+encrypted repositories. `restic snapshots --json` supplies full immutable IDs and
+snapshot root paths; `restic dump` reads the bound manifest and archive pin. The
+snapshot's host/tag, configured required sources, manifest deployment/identity
+and pin digest are checked. Typed metadata reads have a bounded32MiB output;
+ordinary diagnostics remain bounded64KiB and use existing credential redaction.
+There is no second local history catalog or changed v1 manifest/retention meaning.
+
+`restore-pair` selects an exact owned production snapshot, obtains its paused
+requirements, and selects the newest covering archive snapshot (or verifies an
+explicit one). Both sources restore only into a new protected quarantine. Source
+hashes/inventories and every archive package/blob are verified, then required
+roots are checked against the actual restored archive. Success writes the private
+paired receipt and archive restore-test evidence for that exact snapshot. It
+qualifies restored backup artifacts, not an application database cutover.
+
+Archive retention unions all retained production roots and all previously backed-
+up permanent package roots. It must retain a covering offsite point with current-
+config successful independent restore evidence. It also retains explicit
+`isy-backup-hold` tagged points. Native Restic policy preview supplies candidates;
+only owned, unprotected IDs enter explicit forget/prune. Manual archive forget
+uses the same guard. Missing proof/coverage fails before deletion. Neither owner
+removes primary archive packages or production snapshots. V1 and backup-only
+retention keep their existing behavior. The existing per-job mutation lock,
+retention receipt and observation finding-code mechanisms own execution/status.
+
+The v2 scheduler now honors `service.apply_retention` after the job backup and
+any due restore verification. A retention FAIL degrades the observation through
+that job's finding codes without rewriting its successful backup result. SaaS
+receives the existing retention receipt kind and safe code; no content, tenant
+roots, directories or provider credentials are added to its payload.
+
+
+## Optional application archive recovery
+
+F09 uses `archive.recovery` only when selected. The serial bounded queue persists
+private client/tenant-bound requests under UUID directories, resumes interrupted
+work, restores the selected tenant subtree through Restic include selection and
+verifies every package/root/blob against the encrypted pin before READY. Result
+and status access require the same authorized client and tenant. TTL removes only
+request quarantine; no content promotion, primary repair or repository deletion.
+Existing read/list APIs can serve that client's READY tenant copy. Private audit
+includes recovery ID; SaaS receives no request/tenant/package IDs or paths.
+
+The existing `archive-coverage.json` retains minimal `required_packages`
+fingerprints as a completeness witness. Recovery merges missing primary roots;
+archive capture must satisfy all required roots before publishing full protection.
+A prototype witness without the required field fails explicitly, never silently
+resets the protected corpus. Aggregate recovery/repair status uses the existing
+archive observation; a complete verified capture clears primary-repair attention.

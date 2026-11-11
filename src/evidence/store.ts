@@ -114,7 +114,7 @@ function safeCode(value: string | undefined, fallback: string): string {
 }
 
 function sourceType(type: BackupReceipt['sources'][number]['type']): SourceSummary['type'] {
-  return type === 'postgres' ? 'postgresql' : type;
+  return type === 'postgres' ? 'postgresql' : type === 'vaultwarden' ? 'filesystem' : type;
 }
 
 function providerClass(type: BackupReceipt['targets'][number]['type']): TargetSummary['provider_class'] {

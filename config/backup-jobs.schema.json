@@ -1,0 +1,243 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://isyreport.de/schemas/isy-backup-config-v2.json",
+  "title": "Optional archive and independent backup jobs",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "deployment",
+    "environment",
+    "state_directory",
+    "staging_directory",
+    "jobs"
+  ],
+  "properties": {
+    "schema": {
+      "const": "isy.backup.config/v2"
+    },
+    "deployment": {
+      "$ref": "isy-backup-config-v1.json#/$defs/id"
+    },
+    "environment": {
+      "$ref": "isy-backup-config-v1.json#/$defs/id"
+    },
+    "state_directory": {
+      "$ref": "isy-backup-config-v1.json#/$defs/absolutePath"
+    },
+    "staging_directory": {
+      "$ref": "isy-backup-config-v1.json#/$defs/absolutePath"
+    },
+    "tools": {
+      "$ref": "isy-backup-config-v1.json#/properties/tools"
+    },
+    "control": {
+      "$ref": "isy-backup-config-v1.json#/properties/control"
+    },
+    "service": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "heartbeat_interval_seconds",
+        "run_on_start",
+        "listen_address",
+        "port"
+      ],
+      "properties": {
+        "heartbeat_interval_seconds": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 300
+        },
+        "run_on_start": {
+          "type": "boolean"
+        },
+        "listen_address": {
+          "enum": [
+            "127.0.0.1",
+            "0.0.0.0"
+          ]
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "status_token_file": {
+          "$ref": "isy-backup-config-v1.json#/$defs/absolutePath"
+        },
+        "apply_retention": {
+          "type": "boolean"
+        }
+      }
+    },
+    "archive": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled"
+          ],
+          "properties": {
+            "enabled": {
+              "const": false
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "root",
+            "socket",
+            "max_unprotected_age_seconds",
+            "clients"
+          ],
+          "properties": {
+            "enabled": {
+              "const": true
+            },
+            "root": {
+              "$ref": "isy-backup-config-v1.json#/$defs/absolutePath"
+            },
+            "socket": {
+              "$ref": "isy-backup-config-v1.json#/$defs/absolutePath"
+            },
+            "max_unprotected_age_seconds": {
+              "type": "integer",
+              "minimum": 60,
+              "maximum": 2678400
+            },
+            "clients": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "token_file",
+                  "tenants"
+                ],
+                "properties": {
+                  "id": {
+                    "$ref": "isy-backup-config-v1.json#/$defs/id"
+                  },
+                  "token_file": {
+                    "$ref": "isy-backup-config-v1.json#/$defs/absolutePath"
+                  },
+                  "tenants": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 10000,
+                    "uniqueItems": true,
+                    "items": {
+                      "$ref": "isy-backup-config-v1.json#/$defs/id"
+                    }
+                  }
+                }
+              }
+            },
+            "recovery": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "directory",
+                "target_id",
+                "ttl_seconds",
+                "max_requests"
+              ],
+              "properties": {
+                "directory": {
+                  "$ref": "isy-backup-config-v1.json#/$defs/absolutePath"
+                },
+                "target_id": {
+                  "$ref": "isy-backup-config-v1.json#/$defs/id"
+                },
+                "ttl_seconds": {
+                  "type": "integer",
+                  "minimum": 60,
+                  "maximum": 604800
+                },
+                "max_requests": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 128
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "jobs": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "interval_seconds",
+          "sources",
+          "targets"
+        ],
+        "properties": {
+          "id": {
+            "enum": [
+              "production-data",
+              "revision-archive"
+            ]
+          },
+          "interval_seconds": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 604800
+          },
+          "sources": {
+            "$ref": "isy-backup-config-v1.json#/properties/sources"
+          },
+          "targets": {
+            "$ref": "isy-backup-config-v1.json#/properties/targets"
+          },
+          "restore_test": {
+            "$ref": "isy-backup-config-v1.json#/properties/restore_test"
+          },
+          "consistency": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "strategy",
+              "socket",
+              "token_file",
+              "max_pause_seconds"
+            ],
+            "properties": {
+              "strategy": {
+                "const": "quiesced"
+              },
+              "socket": {
+                "$ref": "isy-backup-config-v1.json#/$defs/absolutePath"
+              },
+              "token_file": {
+                "$ref": "isy-backup-config-v1.json#/$defs/absolutePath"
+              },
+              "max_pause_seconds": {
+                "type": "integer",
+                "minimum": 10,
+                "maximum": 3600
+              },
+              "archive_references": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

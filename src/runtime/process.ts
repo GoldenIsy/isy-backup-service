@@ -22,14 +22,16 @@ export interface RunCommandOptions {
   env?: Record<string, string>;
   timeoutMs?: number;
   redact?: (value: string) => string;
+  outputLimitBytes?: number;
 }
 
-function appendBounded(existing: Buffer<ArrayBufferLike>, chunk: Buffer<ArrayBufferLike>): Buffer<ArrayBufferLike> {
-  if (existing.length >= MAX_OUTPUT) return existing;
-  return Buffer.concat([existing, chunk.subarray(0, MAX_OUTPUT - existing.length)]);
+function appendBounded(existing: Buffer<ArrayBufferLike>, chunk: Buffer<ArrayBufferLike>, maximum: number): Buffer<ArrayBufferLike> {
+  if (existing.length >= maximum) return existing;
+  return Buffer.concat([existing, chunk.subarray(0, maximum - existing.length)]);
 }
 
 export async function runCommand(command: string, args: readonly string[], options: RunCommandOptions = {}): Promise<CommandResult> {
+  const outputLimit = Math.min(64 * 1024 * 1024, Math.max(MAX_OUTPUT, options.outputLimitBytes ?? MAX_OUTPUT));
   const environment: NodeJS.ProcessEnv = {
     PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
     LANG: 'C.UTF-8',
@@ -48,8 +50,8 @@ export async function runCommand(command: string, args: readonly string[], optio
       setTimeout(() => child.kill('SIGKILL'), 2_000).unref();
     }, options.timeoutMs ?? 300_000);
     timer.unref();
-    child.stdout.on('data', (chunk: Buffer) => { stdout = appendBounded(stdout, chunk); });
-    child.stderr.on('data', (chunk: Buffer) => { stderr = appendBounded(stderr, chunk); });
+    child.stdout.on('data', (chunk: Buffer) => { stdout = appendBounded(stdout, chunk, outputLimit); });
+    child.stderr.on('data', (chunk: Buffer) => { stderr = appendBounded(stderr, chunk, MAX_OUTPUT); });
     child.once('error', (error) => {
       activeChildren.delete(child);
       clearTimeout(timer);

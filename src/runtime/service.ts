@@ -21,7 +21,7 @@ import { imageIdentity } from './version.js';
 const TERMINAL_JOURNAL_STATES = new Set(['PASS', 'WARN', 'FAIL', 'CANCELLED', 'INTERRUPTED']);
 const INSTALLATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
-function controlInstallationId(control: ControlConfig): string | null {
+export function controlInstallationId(control: ControlConfig): string | null {
   if (control.installation_id) return control.installation_id;
   if (!control.installation_id_file) return null;
   try {

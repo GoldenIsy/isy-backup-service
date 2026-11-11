@@ -11,14 +11,14 @@ COPY src ./src
 COPY tests ./tests
 COPY docs ./docs
 COPY scripts ./scripts
-COPY README.md BACKUP_SERVICE_CONTRACT.md IMPLEMENTATION_CONTRACT.md TESTING_CONTRACT.md compose.example.yml ./
-RUN npm run build && npm prune --omit=dev
+COPY README.md BACKUP_SERVICE_CONTRACT.md IMPLEMENTATION_CONTRACT.md TESTING_CONTRACT.md compose.example.yml compose.archive.example.yml ./
+RUN npm run build && node --test tests/contract/container-runtime.test.mjs && npm prune --omit=dev
 
 FROM postgres:16@sha256:081f1bc7bd5e143dbb6e487b710bbc27712cdcfaced4c071b8e47349aa1b4171 AS postgres-packaging
 
 FROM node:22.18.0-bookworm-slim@sha256:752ea8a2f758c34002a0461bd9f1cee4f9a3c36d48494586f60ffce1fc708e0e AS runtime
 
-ARG IMAGE_VERSION=0.3.1
+ARG IMAGE_VERSION=0.4.0
 ARG SOURCE_REVISION=development
 ARG RESTIC_VERSION=0.14.0-1+b5
 ARG RCLONE_VERSION=1.60.1+dfsg-2+b5
@@ -46,6 +46,7 @@ COPY --from=build --chown=node:node /app/package.json ./package.json
 COPY --from=build --chown=node:node /app/config ./config
 COPY --from=build --chown=node:node /app/schemas ./schemas
 COPY --from=build --chown=node:node /app/compose.example.yml ./compose.example.yml
+COPY --from=build --chown=node:node /app/compose.archive.example.yml ./compose.archive.example.yml
 COPY --from=build --chown=node:node /app/docs/ON_PREMISE_DEPLOYMENT.md ./docs/ON_PREMISE_DEPLOYMENT.md
 COPY --from=build --chown=node:node /app/scripts/put-secret.sh ./scripts/put-secret.sh
 

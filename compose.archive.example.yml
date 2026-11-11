@@ -1,0 +1,38 @@
+# Opt-in companion to compose.yml. Default deployment exports do not include it.
+services:
+  archive-init:
+    image: ${ISY_BACKUP_IMAGE:?set qualified backup image by digest}
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["install -d -o 1000 -g 1000 -m 0700 /data/archive /var/lib/isy-archive-recovery /var/lib/isy-backup-staging && install -d -o 1000 -g 1000 -m 0750 /run/isy-archive"]
+    read_only: true
+    cap_drop: ["ALL"]
+    cap_add: ["CHOWN", "FOWNER", "DAC_OVERRIDE"]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - revision-archive:/data/archive
+      - archive-recovery:/var/lib/isy-archive-recovery
+      - archive-staging:/var/lib/isy-backup-staging
+      - archive-application:/run/isy-archive
+    restart: "no"
+  backup:
+    volumes:
+      # Same target replaces the backup-only source placeholder when merging.
+      - ${ISY_PRODUCTION_SOURCE_DIRECTORY:?set current production source directory}:/data/application:ro
+      - revision-archive:/data/archive
+      - archive-recovery:/var/lib/isy-archive-recovery
+      - archive-staging:/var/lib/isy-backup-staging
+      - archive-application:/run/isy-archive
+    depends_on:
+      archive-init:
+        condition: service_completed_successfully
+  backup-installation-agent:
+    environment:
+      ISY_INSTALLATION_AGENT_BACKUP_PROTOCOL_VERSION: "2"
+volumes:
+  revision-archive:
+  archive-recovery:
+  archive-staging:
+  archive-application:
+    # The application mounts this private socket volume, never the archive data.
+    name: ${ISY_ARCHIVE_SOCKET_VOLUME:?set shared private archive socket volume name}

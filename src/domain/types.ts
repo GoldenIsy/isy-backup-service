@@ -14,6 +14,8 @@ export interface ServiceConfig {
   run_on_start: boolean;
   listen_address: '127.0.0.1' | '0.0.0.0';
   port: number;
+  status_token_file?: string;
+  apply_retention?: boolean;
 }
 
 export interface ControlConfig {
@@ -38,6 +40,11 @@ export interface FilesystemSourceConfig extends CommonSourceConfig {
   root: string;
 }
 
+export interface VaultwardenSourceConfig extends CommonSourceConfig {
+  type: 'vaultwarden';
+  root: string;
+}
+
 export interface PostgresSourceConfig extends CommonSourceConfig {
   type: 'postgres';
   host: string;
@@ -53,7 +60,7 @@ export interface S3SourceConfig extends CommonSourceConfig {
   config_file: string;
 }
 
-export type SourceConfig = FilesystemSourceConfig | PostgresSourceConfig | S3SourceConfig;
+export type SourceConfig = FilesystemSourceConfig | VaultwardenSourceConfig | PostgresSourceConfig | S3SourceConfig;
 export type TargetType = 'filesystem' | 'sftp' | 's3' | 'rest-server' | 'rclone';
 
 export interface RetentionPolicy {
@@ -115,6 +122,8 @@ export interface Heartbeat {
   last_required_success_at: string | null;
   target_freshness: Record<string, string>;
   finding_codes: string[];
+  last_restore_test_at?: string | null;
+  last_restore_test_result?: string | null;
 }
 
 export interface Finding {

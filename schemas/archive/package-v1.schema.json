@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.isyreport.de/isy-archive/package/v1",
+  "type": "object", "additionalProperties": false,
+  "required": ["schema", "package_id", "tenant_id", "entity_id", "generation", "predecessor_root", "metadata", "objects"],
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" },
+    "hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+  },
+  "properties": {
+    "schema": { "const": "isy.archive.package/v1" },
+    "package_id": { "$ref": "#/$defs/id" },
+    "tenant_id": { "$ref": "#/$defs/id" },
+    "entity_id": { "$ref": "#/$defs/id" },
+    "generation": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "predecessor_root": { "anyOf": [{ "$ref": "#/$defs/hash" }, { "type": "null" }] },
+    "metadata": { "type": "object", "maxProperties": 128 },
+    "objects": {
+      "type": "array", "minItems": 1, "maxItems": 10000,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["name", "sha256", "bytes"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 512 },
+          "sha256": { "$ref": "#/$defs/hash" },
+          "bytes": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+        }
+      }
+    }
+  }
+}

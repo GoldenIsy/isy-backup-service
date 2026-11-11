@@ -8,6 +8,15 @@ Last updated: 2026-10-31
 
 Owner: GoldenIsy / IsyReport operations
 
+Accepted extension, 2026-11-10:
+[local archive and separate backup jobs](docs/ARCHIVE_AND_SEPARATE_BACKUPS_CONTRACT.md)
+owns the optional, default-off v2 archive capability, generic archive operations
+and independent Production Data / Revision Archive repositories when enabled.
+Archive-enabled consumers require both jobs; backup-only consumers such as
+IsyDocs retain existing configuration and behavior without archive dependencies.
+Its explicit amendments supersede the corresponding v1 restrictions below for
+v2 only. This does not claim v2 implementation or change existing deployments.
+
 ## 1. Vision
 
 The Isy Backup Service provides one reusable, provider-neutral backup agent for

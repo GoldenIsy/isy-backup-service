@@ -1,0 +1,34 @@
+# S01a v2 example. Supply mounted secrets; existing v1 configs need no changes.
+schema: isy.backup.config/v2
+deployment: example-service
+environment: production
+state_directory: /var/lib/isy-backup
+staging_directory: /var/lib/isy-backup-staging
+archive:
+  enabled: false
+service:
+  heartbeat_interval_seconds: 30
+  run_on_start: false
+  listen_address: 127.0.0.1
+  port: 8080
+jobs:
+  - id: production-data
+    interval_seconds: 86400
+    sources:
+      - id: current-files
+        type: filesystem
+        required: true
+        root: /data/production
+    targets:
+      - id: offsite
+        type: rclone
+        required: true
+        repository: "rclone:deployment-cloud:backup-v2/Production Data"
+        password_file: /run/secrets/production-restic-password
+        cache_directory: /var/cache/isy-backup/production
+        verification: read-data
+        retention:
+          keep_daily: 7
+          keep_weekly: 4
+        environment_file_references:
+          RCLONE_CONFIG: /run/secrets/offsite-rclone.conf

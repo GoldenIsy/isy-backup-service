@@ -58,7 +58,7 @@ jobs:
           context: .
           platforms: linux/amd64
           build-args: |
-            IMAGE_VERSION=0.3.1
+            IMAGE_VERSION=0.4.0
             SOURCE_REVISION=${{ github.sha }}
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.metadata.outputs.tags }}
@@ -68,8 +68,11 @@ jobs:
           provenance: mode=max
           sbom: true
 
-      - name: Smoke-test the published digest
+      - name: Smoke-test version and both deployment bundles from the published digest
         if: github.event_name != 'pull_request'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
-        run: docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges "${REGISTRY}/${IMAGE_NAME}@${DIGEST}" version
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges "${REGISTRY}/${IMAGE_NAME}@${DIGEST}" version
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,size=16m "${REGISTRY}/${IMAGE_NAME}@${DIGEST}" deployment export --output /tmp/backup-only
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,size=16m "${REGISTRY}/${IMAGE_NAME}@${DIGEST}" deployment export --archive --output /tmp/archive
