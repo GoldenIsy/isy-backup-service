@@ -22,9 +22,9 @@ test('ARCH-04 private archive saves lists and reads only the authenticated clien
         { id: 'app-a', token_file: secret(value.root, 'token-a', 'synthetic-a'), tenants: ['tenant-a'] },
         { id: 'app-b', token_file: secret(value.root, 'token-b', 'synthetic-b'), tenants: ['tenant-b'] }
       ] }, store, evidenceStore: new EvidenceStore(value.state), onEvent: event => { events.push(event); telemetry(event); } });
-    const request = (method, route, token, bytes) => new Promise((resolve, reject) => {
+    const request = (method, route, token, bytes, uploadId) => new Promise((resolve, reject) => {
       const req = http.request({ socketPath: socket, method, path: route,
-        headers: { authorization: 'Bearer ' + token } }, response => {
+        headers: { authorization: 'Bearer ' + token,...(uploadId?{'x-archive-upload-id':uploadId}:{}) } }, response => {
         const chunks = []; response.on('data', data => chunks.push(data));
         response.on('end', () => resolve({ status: response.statusCode, bytes: Buffer.concat(chunks) }));
       });
@@ -34,11 +34,12 @@ test('ARCH-04 private archive saves lists and reads only the authenticated clien
     for (const [tenant, token, text] of [['tenant-a', 'synthetic-a', 'revision A'], ['tenant-b', 'synthetic-b', 'revision B']]) {
       const bytes = Buffer.from(text); const hash = crypto.createHash('sha256').update(bytes).digest('hex');
       if (tenant === 'tenant-a') hashA = hash;
-      assert.equal((await request('PUT', `/v1/tenants/${tenant}/blobs/${hash}`, token, bytes)).status, 200);
+      assert.equal((await request('POST', `/v1/tenants/${tenant}/uploads/synthetic-upload`, token)).status,200);
+      assert.equal((await request('PUT', `/v1/tenants/${tenant}/blobs/${hash}`, token, bytes,'synthetic-upload')).status, 200);
       const manifest = { schema: 'isy.archive.package/v1', package_id: 'same-document-r00', tenant_id: tenant,
         entity_id: 'same-document', generation: 0, predecessor_root: null, metadata: { reason: 'First release' },
         objects: [{ name: 'source', sha256: hash, bytes: bytes.length }] };
-      const committed = await request('POST', `/v1/tenants/${tenant}/packages`, token, JSON.stringify(manifest));
+      const committed = await request('POST', `/v1/tenants/${tenant}/packages`, token, JSON.stringify(manifest),'synthetic-upload');
       assert.equal(committed.status, 200, committed.bytes.toString());
     }
     const history = await request('GET', '/v1/tenants/tenant-a/packages?entity_id=same-document', 'synthetic-a');
@@ -46,9 +47,13 @@ test('ARCH-04 private archive saves lists and reads only the authenticated clien
     const page = JSON.parse(history.bytes.toString());
     assert.equal(page.packages.length, 1);
     assert.equal(page.packages[0].manifest.tenant_id, 'tenant-a');
+    assert.equal((await request('GET', '/v1/tenants/tenant-a/packages?after=missing-cursor', 'synthetic-a')).status, 400);
     const forbidden = await request('GET', '/v1/tenants/tenant-b/packages/same-document-r00', 'synthetic-a');
     assert.equal(forbidden.status, 403);
     assert.equal(JSON.parse(forbidden.bytes.toString()).code, 'ARCHIVE_TENANT_FORBIDDEN');
+    const forbiddenProtection=await request('POST','/v1/tenants/tenant-b/protection','synthetic-a',
+      JSON.stringify({schema:'isy.archive.protection-request/v1',target_id:'offsite',packages:[{package_id:'r00',root:'a'.repeat(64)}]}));
+    assert.equal(forbiddenProtection.status,403);
     assert.equal((await request('GET', '/v1/tenants/tenant-a/packages', 'wrong-token')).status, 401);
     const content = await request('GET', `/v1/tenants/tenant-a/blobs/${hashA}`, 'synthetic-a');
     assert.equal(content.bytes.toString(), 'revision A');

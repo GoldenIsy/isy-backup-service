@@ -14,6 +14,7 @@ import { checkRepository, checkRepositoryReadData } from '../adapters/targets/re
 import { readJobOverview, runJobBackup } from '../operations/jobs.js';
 import { runRestoreTest } from '../operations/restoreTest.js';
 import { runJobRetention } from '../operations/jobRetention.js';
+import { readArchiveProtection } from '../archive/protection.js';
 import { ensurePrivateDirectory, writeJsonAtomic } from './atomic.js';
 import { acquireLock } from './lock.js';
 import { terminateActiveCommands } from './process.js';
@@ -49,6 +50,8 @@ export async function runJobService(loaded: LoadedServiceConfig): Promise<void> 
   let operation: string | null = null;
   let control: ControlServerHandle | undefined;
   let archiveServer: ControlServerHandle | undefined;
+  let maintainUploads: (() => void) | undefined;
+  let nextUploadMaintenance = 0;
   let recovery: ArchiveRecoveryManager | undefined;
   let server: http.Server | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -80,8 +83,19 @@ export async function runJobService(loaded: LoadedServiceConfig): Promise<void> 
     if (config.archive?.enabled === true) {
       const archive = new ArchiveStore(config.archive.root);
       const onEvent=archiveTelemetry(archive,config.state_directory);
+      const tenants = [...new Set(config.archive.clients.flatMap(client => client.tenants))].sort();
+      let uploadTenant = 0;
+      maintainUploads = () => {
+        if (!tenants.length) return;
+        const tenant = tenants[uploadTenant++ % tenants.length]!;
+        const result = archive.collectAbandonedUploads(tenant);
+        if (result.expired_uploads || result.removed_blobs) onEvent({ event_id: crypto.randomUUID(),
+          observed_at: new Date().toISOString(), client_id: null, tenant_id: tenant,
+          package_id: null, operation: 'upload-cleanup', result: 'PASS', code: 'ARCHIVE_UPLOAD_CLEANED' });
+      };
       if(config.archive.recovery)recovery=createArchiveRecoveryManager({loaded,primary:archive,onEvent});
       archiveServer = await startArchiveServer({ archive: config.archive, store: archive, evidenceStore: store,onEvent,
+        protection:(tenantId,request)=>readArchiveProtection(loaded,archive,tenantId,request),
         ...(recovery?{recovery}:{}) });
     }
     if (config.control?.enabled) {
@@ -168,6 +182,12 @@ export async function runJobService(loaded: LoadedServiceConfig): Promise<void> 
     publish();
     timer = setInterval(publish, service.heartbeat_interval_seconds * 1000);
     while (!stopping) {
+      if (maintainUploads && Date.now() >= nextUploadMaintenance) {
+        try { maintainUploads(); }
+        catch (cause) { process.stderr.write(JSON.stringify({ schema: 'isy.archive.maintenance-error/v1',
+          code: cause instanceof BackupError ? cause.code : 'ARCHIVE_MAINTENANCE_FAILED' }) + '\n'); }
+        nextUploadMaintenance = Date.now() + 60000;
+      }
       for (const job of config.jobs) {
         if (stopping || operation !== null || Date.now() < due.get(job.id)!) continue;
         operation = job.id; publish();

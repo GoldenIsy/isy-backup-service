@@ -415,7 +415,7 @@ capture clears the repair flag. SaaS receives counts, safe errors and times only
 
 
 Existing-history adopters can prepare a separate current database with Core's
-explicit [transition tool](../isyreport-core/docs/revision-system/ARCHIVE_BACKUP_EXTENSION_CONTRACT.md#40-populated-source-transition-into-a-separate-database).
+explicit [transition tool](https://github.com/GoldenIsy/isyreport-core/blob/master/docs/revision-system/ARCHIVE_BACKUP_EXTENSION_CONTRACT.md#40-populated-source-transition-into-a-separate-database).
 It archives verified history, proves ownership before filtering a native dump,
 seeds minimal references/current heads and restores into an empty replacement.
 Original SQL/files remain intact; it does not change a running deployment.
@@ -434,3 +434,15 @@ case optionally consumes its actual mapped observations via
 are in the shared implementation memory; generated00 PDF/DOCX and the composed
 verdict are under `tmp/archive-slices/final-smoke/`. None of this activates an
 archive in production or qualifies a new image/provider deployment.
+
+## Profilectric archive interface successor
+
+History provider interfaces add indexed archive pages and explicit leased uploads
+with bounded abandoned-upload collection. Immutable manifests remain authoritative;
+legacy unclassified uploads stay held. See the [save/index/ownership boundary](docs/ARCHIVE_AND_SEPARATE_BACKUPS_CONTRACT.md#f03--safe-immutable-save)
+and [qualification record](docs/ARCHIVE_AND_SEPARATE_BACKUPS_IMPLEMENTATION_PLAN.md#profilectric-archive-interface-candidate-2026-11-28).
+
+Applications query exact protected package coverage through the authenticated
+`POST /v1/tenants/:tenant/protection` API, using the same restore-verified
+covering-point selector as retention. Permanent local bytes and target type are
+checked explicitly; recovery quarantine does not replace the permanent copy.

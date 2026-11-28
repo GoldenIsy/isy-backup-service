@@ -843,6 +843,18 @@ removes primary archive packages or production snapshots. V1 and backup-only
 retention keep their existing behavior. The existing per-job mutation lock,
 retention receipt and observation finding-code mechanisms own execution/status.
 
+`archive/protection.ts` exposes the same covering-point selection to the private
+application server. `operations/jobRetention.ts#readProtectedArchiveSnapshot`
+owns selection and returns its exact pin, restore proof and protected IDs to
+both retention and this read-only port. The server uses the existing bearer/
+tenant boundary and a bounded request of exact package IDs/roots; the permanent
+`ArchiveStore` verifies those local bytes directly, without the recovery fallback.
+Core validates the closed response and descriptor digest and rejects filesystem
+coverage as offsite protection. The extension contract owns the wire shape.
+This adds no scheduler, repository, policy or application removal authority.
+The selector uses each exact snapshot's latest matching-config verification
+outcome; a newer failure cannot be bypassed by selecting an older PASS.
+
 The v2 scheduler now honors `service.apply_retention` after the job backup and
 any due restore verification. A retention FAIL degrades the observation through
 that job's finding codes without rewriting its successful backup result. SaaS

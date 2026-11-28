@@ -12,16 +12,6 @@ import { EvidenceStore } from '../../dist/evidence/store.js';
 import { runRestore } from '../../dist/operations/restore.js';
 import { jobFixture } from '../helpers/jobs.mjs';
 
-function find(root, name) {
-  const result = [];
-  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-    const file = path.join(root, entry.name);
-    if (entry.isDirectory()) result.push(...find(file, name));
-    else if (entry.name === name) result.push(file);
-  }
-  return result;
-}
-
 test('ARCH-06/07 real encrypted repositories restore production and complete archive separately',
   { skip: !process.env.ARCHIVE_TEST_RESTIC, timeout: 120000 }, async () => {
   const value = jobFixture(true);
@@ -108,8 +98,11 @@ test('ARCH-08/10 paired recovery matches roots and archive rotation preserves co
   const {runJobBackup,readJobOverview}=await import('../../dist/operations/jobs.js');
   const {runPairedRestore}=await import('../../dist/operations/pairedRestore.js');
   const {runJobRetention,runJobForget}=await import('../../dist/operations/jobRetention.js');
+  const {readArchiveProtection}=await import('../../dist/archive/protection.js');
+  const {startArchiveServer}=await import('../../dist/archive/server.js');
+  const {archiveTelemetry}=await import('../../dist/archive/telemetry.js');
   const {ownedSnapshots}=await import('../../dist/archive/recovery.js');
-  const value=jobFixture(true);let server;
+  const value=jobFixture(true);let server,application;
   try{
     const roots=[];const socket=path.join(value.root,'capture.sock');
     server=http.createServer(async(req,res)=>{
@@ -124,11 +117,20 @@ test('ARCH-08/10 paired recovery matches roots and archive rotation preserves co
     value.config.tools={restic:await resticForFixture(value)};
     const loaded=loadServiceConfig(value.write());const prod=resolveJob(loaded,'production-data'),arc=resolveJob(loaded,'revision-archive');
     for(const job of [prod,arc])await initializeRepository(job.config.targets[0],job.config.tools);
-    const store=new ArchiveStore(value.archiveRoot);let previous=null;const archiveSnapshots=[];
+    const store=new ArchiveStore(value.archiveRoot);let previous=null;const archiveSnapshots=[],packages=[];
+    application=await startArchiveServer({archive:loaded.config.archive,store,evidenceStore:new EvidenceStore(value.state),
+      onEvent:archiveTelemetry(store,value.state),protection:(tenant,request)=>readArchiveProtection(loaded,store,tenant,request)});
+    const askProtection=selected=>new Promise((resolve,reject)=>{
+      const req=http.request({socketPath:value.config.archive.socket,method:'POST',path:'/v1/tenants/tenant-a/protection',
+        headers:{authorization:'Bearer synthetic-client-token','content-type':'application/json'}},res=>{
+        const chunks=[];res.on('data',bytes=>chunks.push(bytes));res.on('end',()=>resolve({status:res.statusCode,body:JSON.parse(Buffer.concat(chunks))}));
+      });req.once('error',reject);req.end(JSON.stringify({schema:'isy.archive.protection-request/v1',target_id:'offsite',packages:selected}));
+    });
     for(let revision=0;revision<2;revision++){
       const blob=store.putBlob('tenant-a',Buffer.from('historical-marker-'+revision));
       const saved=store.commitPackage({schema:'isy.archive.package/v1',tenant_id:'tenant-a',entity_id:'document',package_id:'r0'+revision,generation:revision,predecessor_root:previous,
         metadata:{},objects:[{name:'source',sha256:blob.sha256,bytes:blob.bytes}]});previous=saved.root;roots.push({tenant_id:'tenant-a',root:saved.root});
+      packages.push({package_id:saved.package_id,root:saved.root});
       fs.writeFileSync(path.join(value.source,'current.txt'),'current-'+revision);
       // Production may run before its covering archive point exists.
       const p=await runJobBackup(loaded,'production-data');assert.equal(p.receipt.result,'PASS');
@@ -136,6 +138,8 @@ test('ARCH-08/10 paired recovery matches roots and archive rotation preserves co
     }
     const blocked=await runJobRetention(loaded,'revision-archive',arc.config.targets[0]);
     assert.equal(blocked.result,'FAIL');assert.equal(blocked.code,'ARCHIVE_RESTORE_PROOF_REQUIRED');
+    const unverified=await askProtection(packages);
+    assert.equal(unverified.status,400);assert.equal(unverified.body.code,'ARCHIVE_RESTORE_PROOF_REQUIRED');
     assert.ok(readJobOverview(loaded).jobs.find(item=>item.job_id==='revision-archive').finding_codes.includes(blocked.code));
     const before=await ownedSnapshots(prod,prod.config.targets[0]);assert.equal(before.length,2);
     const productionSnapshot=before[0].id;
@@ -151,6 +155,15 @@ test('ARCH-08/10 paired recovery matches roots and archive rotation preserves co
     const recovered=new ArchiveStore(result.archive_directory);assert.deepEqual(recovered.listPackages('tenant-a').map(item=>item.manifest.package_id),['r00','r01']);
     for(const item of recovered.listPackages('tenant-a'))assert.equal(recovered.readBlob('tenant-a',item.manifest.objects[0].sha256).toString(),'historical-marker-'+item.manifest.generation);
     const proof=new EvidenceStore(arc.config.state_directory).latestReceipt(item=>item.operation.kind==='restore-test');assert.equal(proof.result,'PASS');assert.equal(proof.targets[0].snapshot_id,archiveSnapshots[1]);
+    const protectedRead=await askProtection(packages);
+    assert.equal(protectedRead.status,200,JSON.stringify(protectedRead));
+    assert.deepEqual(protectedRead.body,{schema:'isy.archive.protection/v1',tenant_id:'tenant-a',target_id:'offsite',target_type:'filesystem',
+      config_sha256:loaded.sha256,snapshot_id:archiveSnapshots[1],archive_root:protectedRead.body.archive_root,
+      restore_operation_id:proof.operation.operation_id,verified_at:proof.targets[0].verified_at,
+      packages_sha256:(await import('../../dist/domain/identity.js')).sha256((await import('../../dist/config/load.js')).canonicalJson(packages))});
+    assert.match(protectedRead.body.archive_root,/^[a-f0-9]{64}$/u);
+    const uncovered=await askProtection([{package_id:'not-preserved',root:'f'.repeat(64)}]);
+    assert.equal(uncovered.status,400);assert.equal(uncovered.body.code,'PAIR_ARCHIVE_ROOT_MISSING');
     await assert.rejects(runJobForget(loaded,'revision-archive',arc.config.targets[0],archiveSnapshots[1]),{code:'ARCHIVE_RECOVERY_POINT_REQUIRED'});
     const rotated=await runJobRetention(loaded,'revision-archive',arc.config.targets[0]);assert.equal(rotated.result,'PASS',rotated.code);
     const remaining=await ownedSnapshots(arc,arc.config.targets[0]);assert.deepEqual(remaining.map(item=>item.id),[archiveSnapshots[1]]);
@@ -158,6 +171,15 @@ test('ARCH-08/10 paired recovery matches roots and archive rotation preserves co
     assert.deepEqual(store.listPackages('tenant-a').map(item=>item.manifest.package_id),['r00','r01']);
     // Recover using only repositories again after rotation, without local archive.
     fs.renameSync(value.archiveRoot,value.archiveRoot+'.lost');
+    await assert.rejects(readArchiveProtection(loaded,store,'tenant-a',{schema:'isy.archive.protection-request/v1',target_id:'offsite',packages}),
+      {code:'ARCHIVE_PACKAGE_UNAVAILABLE'},'Temporary recovery cannot substitute for a missing permanent local package');
+    new EvidenceStore(arc.config.state_directory).recordCommandOperation({operationId:(await import('node:crypto')).randomUUID(),
+      kind:'restore-test',commandId:null,trigger:'local-manual',state:'FAIL',code:'ARCHIVE_RESTORE_CHECK_FAILED',
+      startedAt:new Date().toISOString(),completedAt:new Date().toISOString(),configSha256:loaded.sha256,image:proof.image,
+      targets:[{id:'offsite',provider_class:'filesystem',required:true,result:'FAIL',snapshot_id:archiveSnapshots[1],
+        verification:'NONE',verified_at:null,code:'ARCHIVE_RESTORE_CHECK_FAILED'}]});
+    await assert.rejects(readArchiveProtection(loaded,store,'tenant-a',{schema:'isy.archive.protection-request/v1',target_id:'offsite',packages}),
+      {code:'ARCHIVE_RESTORE_PROOF_REQUIRED'},'The latest failed verification supersedes an older PASS for that exact point');
     const cold=await runPairedRestore(loaded,{productionTarget:'offsite',productionSnapshot,archiveTarget:'offsite',output:path.join(value.root,'cold-pair')});
     assert.equal(new ArchiveStore(cold.archive_directory).listPackages('tenant-a').length,2);
     assert.equal(readJobOverview(loaded).jobs.find(item=>item.job_id==='revision-archive').finding_codes.length,0);
@@ -171,6 +193,8 @@ test('ARCH-08/10 paired recovery matches roots and archive rotation preserves co
     await assert.rejects(async()=>assert.rejects(modified.runJobForget(loaded,'revision-archive',arc.config.targets[0],archiveSnapshots[1]),
       {code:'ARCHIVE_RECOVERY_POINT_REQUIRED'}),{code:'ERR_ASSERTION',message:/Missing expected rejection/u});
     assert.equal((await ownedSnapshots(arc,arc.config.targets[0])).length,0,'the mutant actually deleted the protected fixture snapshot');
+    await assert.rejects(readArchiveProtection(loaded,store,'tenant-a',{schema:'isy.archive.protection-request/v1',target_id:'offsite',packages}),
+      {code:'ARCHIVE_RESTORE_PROOF_REQUIRED'},'An old restore receipt cannot cover a snapshot that is gone');
     t.diagnostic(JSON.stringify({result:'PASS',production_points_unchanged:2,archive_points_after_rotation:1,required_roots:2,restored_generations:2,primary_archive_lost:true,forget_guard_mutant_detected:true}));
-  }finally{if(server)await new Promise(resolve=>server.close(resolve));value.cleanup();}
+  }finally{if(application)await application.close();if(server)await new Promise(resolve=>server.close(resolve));value.cleanup();}
 });

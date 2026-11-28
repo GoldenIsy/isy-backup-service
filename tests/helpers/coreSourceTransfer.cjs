@@ -58,6 +58,15 @@ const {readArchiveDocumentRevisionHistory,readArchiveDocumentRevisionSource,read
       CREATE TABLE public.current_business(id bigint PRIMARY KEY,precise_time timestamptz,payload jsonb,bytes bytea);
       INSERT INTO public.current_business VALUES(9007199254740993,'2026-11-10T10:00:00.123456Z','{"value":"current-only-marker"}',decode('000102ff','hex'));
       CREATE FUNCTION app.prevent_document_revision_immutable_mutation() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'immutable' USING ERRCODE='55000';END$$;`);
+    // This predecessor-DDL fixture needs the current archive reader's minimal
+    // identity input, as Core's documentArchiveScenario does. Native lifecycle
+    // qualification owns migration311's backfill, full layout and retirement.
+    await source.query(`CREATE TABLE public.workorder_document_lifecycle_identity(
+      id uuid PRIMARY KEY,tenant_id uuid NOT NULL,document_code_version smallint NOT NULL);
+      ALTER TABLE public.workorder_document_lifecycle_identity ENABLE ROW LEVEL SECURITY;
+      ALTER TABLE public.workorder_document_lifecycle_identity FORCE ROW LEVEL SECURITY;
+      CREATE POLICY tenant_isolation ON public.workorder_document_lifecycle_identity
+        USING(tenant_id=app.require_tenant_id()) WITH CHECK(tenant_id=app.require_tenant_id())`);
     for(const name of RELATIONS){const def=schema.$defs[name];await source.query(`CREATE TABLE public.${name}(${Object.entries(def['x-sql-types'])
       .map(([column,type])=>'"'+column+'" '+type).join(',')},PRIMARY KEY(${def['x-primary-key'].join(',')}))`);}
     await source.query('ALTER TABLE public.document_revision ADD UNIQUE(tenant_id,document_id,id)');
@@ -98,6 +107,8 @@ const {readArchiveDocumentRevisionHistory,readArchiveDocumentRevisionSource,read
         [fixture.uid(502),tenant,document,fixture.uid(500),fixture.records.document_revision[1].id]);
       await client.query('COMMIT');
     }finally{client.release();}
+    await source.query(`INSERT INTO public.workorder_document_lifecycle_identity(id,tenant_id,document_code_version)
+      SELECT id,tenant_id,document_code_version FROM public.pg_workorder_document`);
     for(const name of ['283_document_archive_production_references.sql','285_document_archive_identity_layout.sql','286_document_archive_working_retirement.sql',
       '301_document_archive_review_generation_handoff.sql'])
       await source.query(fs.readFileSync('/app/db/migrations/'+name,'utf8'));

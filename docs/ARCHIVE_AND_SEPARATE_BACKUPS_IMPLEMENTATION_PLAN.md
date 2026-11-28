@@ -227,3 +227,116 @@ no final pinned target or exact-commit qualification. Review mixed user changes
 before delivery; archive recovery/config currently imports the in-progress
 Vaultwarden adapter, so an archive-only publication must explicitly resolve
 that source dependency without silently absorbing unrelated monitoring work.
+
+## History provider slices HP01/HP02, 2026-11-24
+
+The full History implementation goal in Core authorizes these local provider
+dependencies. HP01 adds per-tenant SQLite metadata lookup, bounded package
+pages and exact committed blob ownership; selected manifests remain verified.
+HP02 adds explicit client/tenant upload leases, separate durable ownership,
+owned crash staging, bounded collection through the existing service loop and
+physical usage inventory. The source/cleanup boundary is specified in
+[F03](ARCHIVE_AND_SEPARATE_BACKUPS_CONTRACT.md#f03--safe-immutable-save).
+
+Changed source: `src/archive/metadataIndex.ts`, `uploadOwnership.ts`, `store.ts`,
+the existing private `server.ts` and `src/runtime/jobService.ts`. The existing
+archive filesystem/API tests cover these changes. Pre-existing protection,
+recovery, retention and deployment work in the dirty checkout was preserved;
+task-start copies are under `/tmp/history-provider-baseline/`.
+
+Classification: high-risk storage/collection boundary. Validation hypothesis:
+manifest-derived paging must survive index loss without ordinary scans, while
+expiry can remove only abandoned explicitly owned content. Tests retain shared
+committed bytes, a live upload, held predecessor content and interrupted staging;
+they check exact retry, actor/tenant access, pinned capture and the existing
+job coordinator. No live archive or offsite provider was accessed.
+
+Exact final commands, both exit 0:
+
+```bash
+./node_modules/.bin/tsc -p tsconfig.json
+node --test --test-name-pattern='ARCH-0[2345]|History provider lookup|History upload collection|ARCH-01 one service schedules' tests/integration/archive.test.mjs tests/integration/archiveServer.test.mjs tests/integration/jobs.test.mjs
+```
+
+Native result: 8/8 PASS, no skipped/failed cases; temporary filesystem fixtures
+and the coordinator fixture clean themselves in their existing finally owners.
+Logs: `tmp/history-slices/provider-20261124/{compile,focused,index-red,upload-red}.log`.
+The index and collection reproducers failed before their implementation.
+`git diff --check` passed for the touched source/test paths. No broad suite was
+needed: these detectors cover the affected storage/publication/collector and
+direct coordinator boundary. This is focused local evidence, not a release,
+production activation or composed Core consumer qualification.
+
+Core must explicitly adopt the leased protocol for new result producers in
+HS05. Existing unclassified predecessor uploads remain held; these slices do
+not claim a complete cleanup of historical orphan content. Core's exact
+milestone/source capture (HS04) is the next implementation entry. No commit,
+push, image build or deployment was performed.
+
+## Core lifecycle exact protection integration — 2026-11-19
+
+Local implementation now exposes the exact-package protection query described
+in F10. `archive/protection.ts` reuses
+`operations/jobRetention.ts#readProtectedArchiveSnapshot` with normal retention
+and forget, checks the requested encrypted pin/restore proof, then verifies all
+permanent local package bytes directly. `archive/server.ts` applies the existing
+bearer/tenant/audit boundary; `runtime/jobService.ts` supplies the configured
+primary store. Temporary recovery quarantine cannot provide this local proof.
+The response binds sorted package descriptors, tenant/target/type, current
+configuration, immutable snapshot, pin and restore operation/time. No target
+credential, provider path, new scheduler or repository is exposed.
+
+Core's application client rejects local filesystem coverage as offsite proof
+and validates the exact package digest. The lifecycle contract and rework plan
+in Core own its remaining business retirement/witness and qualified-target
+adoption. This port does not activate removal or qualify target independence.
+Existing monitoring/credential work in this checkout was preserved.
+
+Validation hypothesis: the existing normal archive protection/rotation case
+must reject absent restore proof, uncovered roots, lost primary packages and a
+gone remote snapshot, while preserving its actual cold recovery and protected-
+point guarantees. It also records a newer failed verification of the same
+snapshot, rejects the earlier PASS, and re-establishes readiness through its
+actual cold restore. The shared selector honors the latest matching outcome per
+exact point; another verified covering point can still qualify. The private
+server case covers tenant authorization for the
+new route. Exact focused commands:
+
+```bash
+node_modules/.bin/tsc -p tsconfig.json
+ISY_CAPTURE_TOOL_IMAGE=isy-backup-agent:isydocs-dev-current node --test --test-name-pattern='ARCH-04 private|ARCH-08/10 paired' tests/integration/archiveServer.test.mjs tests/integration/archiveBackup.test.mjs
+```
+
+PASS: test-input compilation exit0; selected native tests2/2, no skips, exit0,
+123.9s. Existing cached Restic tool image:
+`sha256:fef0bec3cccd66d9f5a416ac7f7a730990b1fd608535ca31c1d9b24b7aa9b357`.
+Real disposable encrypted repositories and the existing actual-forget mutant
+were used; no new harness, dependency installation, image build or live target.
+Core's managed client check passed1/1, cleanup PASS, with exact commands and
+receipt at its rework plan's `R6 exact local/offsite protection port qualified`
+entry (`graph-20261119T045527Z-2864030-shard-backend-core.backend-unit.scheduled-b59899e8`).
+This is scoped local evidence, not image/provider/release qualification. The
+Core lifecycle goal remains in progress; no commit, push or deployment occurred.
+
+## Profilectric archive interface candidate, 2026-11-28
+
+This candidate isolates leased uploads, indexed metadata reads and exact protected
+archive coverage from the shared checkout. Tenant-purge, RecordCollector capture
+options and the separate Vaultwarden recovery/watchdog project remain outside
+this candidate. Existing backup-only/v2 behavior and immutable package authority
+remain required. The initial shared-source native suite passed139/139 with8
+explicit opt-in skips; actual Core adapter, paired capture and complete cold
+render/recovery smoke passed separately. Those results do not qualify this
+isolated candidate. Its canonical native suite now passed113/113 with6 explicit
+opt-in skips (119 total), and the selected actual Core adapter/cold recovery,
+ARCH-06 paired capture and complete ARCH-SMOKE passed3/3. The smoke retained
+backup-only compatibility, source-loss, exact roots, native old-document render,
+rotation, isolation and recovery/failure controls. Exact logs are
+`backup-archive-only-native.tap` and `backup-archive-only-core-pair.tap` under
+Core's `tmp/production-readiness-execution/20261128/`. Commands were
+`ISY_CAPTURE_TOOL_IMAGE=<qualified-local-tool-image> npm test`, then
+`ISY_CAPTURE_TOOL_IMAGE=<same-image> ISY_CORE_CONSUMER_IMAGE=<qualified-core-image> ISY_CORE_SOURCE_ROOT=<Core-checkout> node --test --test-name-pattern='ARCH-SMOKE|Core adapter survives|ARCH-06 real Core pause' tests/integration/archiveCoreConsumer.test.mjs`.
+The tool/Core image identities and complete source patch are in the adjacent
+candidate receipt. Production dependency audit reported zero advisories; package
+and lock inputs are unchanged. Image publication, target upgrade and production
+acceptance are separate gates.

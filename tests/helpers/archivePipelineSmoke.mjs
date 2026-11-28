@@ -88,7 +88,10 @@ const cp=require('node:child_process');const result=cp.spawnSync('docker',['run'
     const put=await new Promise((resolve,reject)=>{const req=http.request({socketPath:archive.socket,path:'/v1/tenants/tenant-b/blobs/'+sha,method:'PUT',headers:{authorization:'Bearer synthetic-b-only'}},res=>{res.resume();res.once('end',()=>resolve(res.statusCode));});req.on('error',reject);req.end(tenantBBytes);});assert.equal(put,200);
     assert.equal((await request('/v1/tenants/tenant-b/packages',{schema:'isy.archive.package/v1',tenant_id:'tenant-b',entity_id:'private-b',package_id:'private-b-00',generation:0,predecessor_root:null,metadata:{},objects:[{name:'source',sha256:sha,bytes:tenantBBytes.length}]},'synthetic-b-only',archive.socket)).status,200);
     assert.equal((await request('/v1/tenants/00000000-0000-4000-8000-000000000001/packages',null,'synthetic-b-only',archive.socket)).status,403);
-    assert.equal((await command('production-data')).state,'SUCCEEDED');
+    const captured=await command('production-data');
+    const captureReceipt=new EvidenceStore(production.config.state_directory).operation(captured.operation_id);
+    assert.equal(captured.state,'SUCCEEDED',JSON.stringify({code:captured.code,
+      findings:captureReceipt?.finding_codes}));
     const repo=archived.config.targets[0].repository;fs.renameSync(repo,repo+'.held');fs.writeFileSync(repo,'synthetic target unavailable');
     assert.equal((await command('revision-archive')).state,'FAILED');
     const failed=(await request('/v2/observations/current')).body;observations.push(failed);

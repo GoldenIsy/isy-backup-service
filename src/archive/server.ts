@@ -9,6 +9,8 @@ import { BackupError } from '../domain/errors.js';
 import type { EvidenceStore } from '../evidence/store.js';
 import { startControlServer } from '../control/server.js';
 import { ArchiveStore } from './store.js';
+import type { UploadOwner } from './uploadOwnership.js';
+import type { ArchiveProtection } from './protection.js';
 
 export interface ArchiveApiEvent {
   event_id: string; observed_at: string; client_id: string | null; tenant_id: string | null;
@@ -28,6 +30,7 @@ async function body(request: http.IncomingMessage, maximum: number): Promise<Buf
 export async function startArchiveServer(options: {
   archive: EnabledArchiveConfig; store: ArchiveStore; evidenceStore: EvidenceStore;
   onEvent: (event: ArchiveApiEvent) => void; recovery?: ArchiveRecoveryManager;
+  protection?: (tenantId:string,request:unknown)=>Promise<ArchiveProtection>;
 }) {
   const { archive, store } = options;
   const clients = archive.clients.map(client => ({ ...client,
@@ -55,9 +58,32 @@ export async function startArchiveServer(options: {
       const url = new URL(request.url ?? '', 'http://local.invalid');
       const route = /^\/v1\/tenants\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/(blobs(?:\/([a-f0-9]{64}))?|packages(?:\/([A-Za-z0-9][A-Za-z0-9._-]{0,127}))?)$/u.exec(url.pathname);
       const recoveryRoute=/^\/v1\/tenants\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/recoveries(?:\/([a-f0-9-]{36})(?:\/(packages|blobs)\/([A-Za-z0-9][A-Za-z0-9._-]{0,127}))?)?$/u.exec(url.pathname);
-      if (!route && !recoveryRoute) { request.resume(); event.code = 'ARCHIVE_ROUTE_NOT_FOUND'; send(404, { code: event.code }); return; }
-      const tenant = (route?.[1]??recoveryRoute?.[1])!; event.tenant_id = tenant; event.package_id = route?.[4] ?? null;
+      const protectionRoute=/^\/v1\/tenants\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/protection$/u.exec(url.pathname);
+      const uploadRoute=/^\/v1\/tenants\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/uploads\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})$/u.exec(url.pathname);
+      if (!route && !recoveryRoute && !protectionRoute && !uploadRoute) { request.resume(); event.code = 'ARCHIVE_ROUTE_NOT_FOUND'; send(404, { code: event.code }); return; }
+      const tenant = (route?.[1]??recoveryRoute?.[1]??protectionRoute?.[1]??uploadRoute?.[1])!; event.tenant_id = tenant; event.package_id = route?.[4] ?? null;
       if (!client.tenants.includes(tenant)) { request.resume(); event.code = 'ARCHIVE_TENANT_FORBIDDEN'; send(403, { code: event.code }); return; }
+      if(uploadRoute){
+        event.operation='upload-renew'; request.resume();
+        if(request.method!=='POST'||[...url.searchParams].length||Number(request.headers['content-length']??0)!==0||request.headers['transfer-encoding'])
+          throw new BackupError('ARCHIVE_QUERY_INVALID',6,'upload renewal requires an empty POST','archive');
+        const result=store.beginUpload(tenant,{uploadId:uploadRoute[2]!,clientId:client.id});
+        event.result='PASS';event.code='ARCHIVE_UPLOAD_ACTIVE';send(200,result);return;
+      }
+      const uploadHeader=request.headers['x-archive-upload-id'];
+      let uploadOwner:UploadOwner|undefined;
+      if(uploadHeader!==undefined){
+        if(typeof uploadHeader!=='string'||!/^[-A-Za-z0-9._]{1,128}$/u.test(uploadHeader))
+          throw new BackupError('ARCHIVE_UPLOAD_NOT_ACTIVE',6,'upload identity is invalid','archive');
+        uploadOwner={uploadId:uploadHeader,clientId:client.id};
+      }
+      if(protectionRoute){
+        event.operation='protection';
+        if(request.method!=='POST'||[...url.searchParams].length)throw new BackupError('ARCHIVE_PROTECTION_REQUEST_INVALID',6,'protection requires an exact POST request','archive');
+        if(!options.protection)throw new BackupError('ARCHIVE_PROTECTION_UNAVAILABLE',6,'archive protection query is not configured','archive');
+        const result=await options.protection(tenant,JSON.parse((await body(request,512*1024)).toString('utf8')));
+        event.result='PASS';event.code='ARCHIVE_PROTECTION_PASS';send(200,result);return;
+      }
       if(recoveryRoute){
         const recovery=options.recovery;event.operation='recovery-status';
         if(!recovery)throw new BackupError('ARCHIVE_RECOVERY_DISABLED',6,'archive recovery is not configured','archive');
@@ -73,7 +99,7 @@ export async function startArchiveServer(options: {
           if(recoveryRoute[3]==='packages')result=recovered.readPackage(tenant,recoveryRoute[4]!);
           else{
             const hash=recoveryRoute[4]!;
-            if(!recovered.listPackages(tenant).some(item=>item.manifest.objects.some(blob=>blob.sha256===hash)))throw new BackupError('ARCHIVE_CONTENT_UNAVAILABLE',6,'content has no committed package owner','archive');
+            if(!recovered.ownsBlob(tenant,hash))throw new BackupError('ARCHIVE_CONTENT_UNAVAILABLE',6,'content has no committed package owner','archive');
             result=recovered.readBlob(tenant,hash);binary=true;
           }
         }else throw new BackupError('ARCHIVE_ROUTE_NOT_FOUND',6,'archive route is unavailable','archive');
@@ -85,14 +111,14 @@ export async function startArchiveServer(options: {
       if (!list && [...url.searchParams].length) throw new BackupError('ARCHIVE_QUERY_INVALID', 6, 'query is not supported', 'archive');
       if (route[3] && request.method === 'PUT') {
         event.operation = 'upload';
-        const uploaded = store.putBlob(tenant, await body(request, 32 * 1024 * 1024), route[3]);
+        const uploaded = store.putBlob(tenant, await body(request, 32 * 1024 * 1024), route[3],uploadOwner);
         event.result = 'PASS'; event.code = 'ARCHIVE_UPLOAD_PASS'; send(200, uploaded); return;
       }
       if (route[2] === 'packages' && request.method === 'POST') {
         event.operation = 'commit';
         const value = JSON.parse((await body(request, 1024 * 1024)).toString('utf8')) as { tenant_id?: string; package_id?: string };
         if (value.tenant_id !== tenant) throw new BackupError('ARCHIVE_TENANT_FORBIDDEN', 6, 'package tenant does not match', 'archive');
-        const receipt = store.commitPackage(value); event.package_id = receipt.package_id;
+        const receipt = store.commitPackage(value,uploadOwner); event.package_id = receipt.package_id;
         event.result = 'PASS'; event.code = 'ARCHIVE_COMMIT_PASS'; send(200, receipt); return;
       }
       if (list) {
@@ -102,19 +128,35 @@ export async function startArchiveServer(options: {
         if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new BackupError('ARCHIVE_QUERY_INVALID', 6, 'limit is invalid', 'archive');
         if(options.recovery&&!recovered&&!fs.existsSync(path.join(store.root,'tenants',tenant,'packages')))throw new BackupError('ARCHIVE_CATALOG_UNAVAILABLE',6,'archive catalog is unavailable','archive');
         const entity=url.searchParams.get('entity_id')??undefined;
-        const combined=new Map(store.listPackages(tenant,entity).map(item=>[item.manifest.package_id,item]));
-        for(const item of recovered?.listPackages(tenant,entity)??[]){const previous=combined.get(item.manifest.package_id);
+        const after = url.searchParams.get('after');
+        let position = null;
+        if (after !== null) {
+          let selected;
+          try { selected=store.readPackage(tenant,after,false); }
+          catch(error) {
+            if(!(error instanceof BackupError)||error.code!=='ARCHIVE_PACKAGE_UNAVAILABLE')throw error;
+            if(recovered) {
+              try { selected=recovered.readPackage(tenant,after,false); }
+              catch(recoveryError) { if(!(recoveryError instanceof BackupError)||recoveryError.code!=='ARCHIVE_PACKAGE_UNAVAILABLE')throw recoveryError; }
+            }
+            if(!selected)throw new BackupError('ARCHIVE_QUERY_INVALID',6,'cursor is invalid','archive');
+          }
+          if(entity!==undefined&&selected.manifest.entity_id!==entity)throw new BackupError('ARCHIVE_QUERY_INVALID',6,'cursor does not belong to this entity','archive');
+          position={generation:selected.manifest.generation,packageId:selected.manifest.package_id};
+        }
+        const primary=store.packagePage(tenant,{...(entity===undefined?{}:{entityId:entity}),after:position,limit});
+        const recoveryPage=recovered?.packagePage(tenant,{...(entity===undefined?{}:{entityId:entity}),after:position,limit});
+        const combined=new Map(primary.packages.map(item=>[item.manifest.package_id,item]));
+        for(const item of recoveryPage?.packages??[]){const previous=combined.get(item.manifest.package_id);
           if(previous&&previous.receipt.root!==item.receipt.root)throw new BackupError('ARCHIVE_INTEGRITY_FAILED',6,'immutable package identity conflicts','archive');
           if(!previous)combined.set(item.manifest.package_id,item);
         }
-        const all=[...combined.values()].sort((a,b)=>a.manifest.generation-b.manifest.generation||a.manifest.package_id.localeCompare(b.manifest.package_id));
-        const after = url.searchParams.get('after');
-        const offset = after === null ? 0 : all.findIndex(item => item.manifest.package_id === after) + 1;
-        if (after !== null && offset === 0) throw new BackupError('ARCHIVE_QUERY_INVALID', 6, 'cursor is invalid', 'archive');
-        const packages = all.slice(offset, offset + limit);
+        const all=[...combined.values()].sort((a,b)=>a.manifest.generation-b.manifest.generation||
+          (a.manifest.package_id<b.manifest.package_id?-1:a.manifest.package_id>b.manifest.package_id?1:0));
+        const packages = all.slice(0, limit);
         event.result = 'PASS'; event.code = 'ARCHIVE_LIST_PASS';
         send(200, { schema: 'isy.archive.package-page/v1', packages,
-          next: offset + limit < all.length ? packages.at(-1)!.manifest.package_id : null }); return;
+          next: all.length>limit||primary.next!==null||(recoveryPage&&recoveryPage.next!==null) ? packages.at(-1)!.manifest.package_id : null }); return;
       }
       if (route[4] && request.method === 'GET') {
         event.operation = 'read-package';
@@ -125,7 +167,7 @@ export async function startArchiveServer(options: {
       }
       if (route[3] && request.method === 'GET') {
         event.operation = 'read-blob';
-        if (![...store.listPackages(tenant),...(recovered?.listPackages(tenant)??[])].some(item => item.manifest.objects.some(object => object.sha256 === route[3]))) {
+        if (!store.ownsBlob(tenant,route[3])&&!recovered?.ownsBlob(tenant,route[3])) {
           throw new BackupError('ARCHIVE_CONTENT_UNAVAILABLE', 6, 'content has no committed package owner', 'archive');
         }
         let value;

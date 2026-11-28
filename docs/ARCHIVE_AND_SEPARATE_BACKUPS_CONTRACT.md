@@ -18,12 +18,6 @@ Status
 
 ## 1. Purpose and precedence
 
-One reusable container can optionally manage a readable permanent local archive
-and its separate backup alongside normal production backup. It is not a
-product-specific revision allocator or approval engine. Applications authorize
-users and supply complete sealed
-content; the service stores, verifies, reads, protects and recovers that content.
-
 ### 1.1 Optional capability and configuration activation
 
 Archive support is OFF by default. In v2, an absent `archive` configuration or
@@ -117,6 +111,12 @@ One configured v2 service process manages both jobs; deploying two mandatory
 containers is not this target. Individual job failures are isolated. Reads
 remain available while backups run, subject to explicit resource limits.
 
+Both jobs use different **user-supplied** Restic passwords under
+[product contract section 6.6.1](../BACKUP_SERVICE_CONTRACT.md#661-user-owned-restic-passwords).
+Archive activation or migration does not authorize generating passwords,
+changing existing ones or selecting replacements for the user. Missing user
+input or off-host custody confirmation blocks new repository initialization.
+
 Every archive-enabled deployment has its own qualified offsite root. Beneath it the exact logical paths
 are `Production Data` and `Revision Archive`, each a separate Restic repository.
 The target shape is `<qualified-v2-root>/Production Data` and
@@ -201,6 +201,42 @@ Small test `ARCH-02`: save a tiny package, restart the service against the same
 volume and read identical bytes without a Restic password or provider access.
 
 ### F03 — Safe immutable save
+
+History's HP01/HP02 local implementation (2026-11-24) adds a per-tenant
+`index.sqlite` containing package/root/order keys and committed blob ownership.
+It is disposable and rebuilt from verified immutable manifests when absent or
+the manifest directory changes. Package pages use indexed keysets ordered by
+generation and binary package ID; ordinary paging/blob ownership reads do not
+enumerate the manifest directory. Exact package reads still verify the selected
+manifest and requested bytes. Full capture deliberately enumerates all selected
+packages through its existing owner. The pinned Node 22.18 runtime supplies
+SQLite; there is no new npm dependency.
+
+New producers explicitly open/renew a tenant/client-bound upload with
+`POST /v1/tenants/:tenant/uploads/:uploadId` (empty body, no query). The response
+is `isy.archive.upload/v1` with `upload_id` and `expires_at`. Its lease lasts
+15 minutes; the same active owner renews it. PUT blob and POST package requests
+carry `X-Archive-Upload-Id`. Missing/expired/foreign ownership refuses a new
+leased commit; an exact committed retry retains its original receipt after
+expiry. Committed shared blobs can be reused by the selected upload.
+
+`uploads.sqlite` owns temporary leases and blob witnesses independently of the
+rebuildable index. Ownership is durable before leased bytes are published.
+Publication and collection share the tenant's SQLite fence. The existing service
+loop visits one configured tenant per minute, collecting at most 100 expired
+upload/blob candidates and their owned crash-staging directories. Every live
+upload and committed blob protects its content. Successful commit removes
+redundant temporary blob witnesses; expiry removes lease metadata. There is no
+deletion API for committed history.
+
+Predecessor uploads without this header remain explicitly unclassified and are
+held, including their old incoming files. Unknown bytes are never inferred
+disposable from age or from index absence. Existing producers therefore remain
+safe while new producers adopt leases explicitly; this does not claim all old
+orphans have been reclaimed. `storageUsage` is an explicit physical inventory
+separating committed, uncommitted and staging bytes; the existing summary's
+`bytes` remains committed unique content. Source repair/adoption, offsite
+rotation and recovery quarantine retain their existing owners.
 
 Stage a generic application package, validate every required byte/hash/size,
 then atomically publish a durable commit manifest. Only committed complete
@@ -314,6 +350,29 @@ Small test `ARCH-10`: retain an old revision, add a new one, restore-validate
 the new snapshot and rotate the old snapshot; both revisions remain readable
 locally and in the retained offsite snapshot. Production repository identities
 and snapshots are unchanged by archive retention.
+
+The private application API also exposes read-only exact-package protection at
+`POST /v1/tenants/:tenant/protection`. A closed
+`isy.archive.protection-request/v1` supplies a required configured archive
+`target_id` and 1..2048 unique `packages: [{package_id, root}]`. Existing client/
+tenant authorization and audit apply. The retention owner's covering snapshot
+selection supplies current-config independent restore evidence and verifies the
+requested roots against the actual encrypted pin. The configured permanent
+local store separately verifies each exact package and all its bytes; temporary
+recovery quarantine cannot satisfy that check.
+
+Verification is scoped to the exact snapshot. A newer failed verification of
+that point invalidates its older successful proof until verification succeeds
+again; another independently verified covering point can still qualify.
+
+`isy.archive.protection/v1` binds tenant/target, target type, configuration hash,
+full immutable snapshot ID, archive pin root, restore operation/time and
+`packages_sha256`, the canonical SHA-256 of descriptors sorted by package ID.
+Missing local data, uncovered roots or absent matching restore evidence fail
+explicitly. A filesystem target can report coverage but cannot qualify Core's
+offsite requirement. The adopter must qualify the selected independent offsite
+target before admitting application retirement. The query neither deletes data
+nor changes backup/retention policy, and exposes no provider paths or credentials.
 
 ### F11 — Per-feature status and external monitoring
 

@@ -8,13 +8,16 @@ module.exports=async function({root,source,target,admin,minio,fixture,archive}){
   const {startBackupCaptureServer}=require('/app/src/services/backupCaptureService');
   const {createTenantObjectFencedMinioClient}=require('/app/src/installationAgent/tenantMobilityObjectFence');
   const {listBackupDocumentArchiveRoots}=require('/app/src/services/documentArchiveReferenceRepository');
-  const native=require('/app/db/schema.direct-active.contract.json').schemas.find(group=>group.name==='public');
+  const native=require('/app/db/schema.direct-active.contract.json').schemas;
   // Empty adjacent families use their checked column definitions. Their actual
   // records/retirement have separate native proof; this smoke owns00/01 roots.
-  for(const name of ['document_archive_reproduction_reference','document_archive_access_reference','document_archive_manual_reference',
-    'document_archive_acceptance_reference','document_archive_terminal_reference','workorder_archive_reference','document_render_profile_compatibility_qualification']){
-    const table=native.tables.find(table=>table.name===name);assert.ok(table);
-    await target.query(`CREATE TABLE public.${name}(${table.columns.map(column=>'"'+column.column_name+'" '+column.data_type).join(',')})`);
+  const adjacent=['document_archive_reproduction_reference','document_archive_access_reference','document_archive_manual_reference',
+    'document_archive_acceptance_reference','document_archive_terminal_reference','workorder_archive_reference',
+    'document_render_profile_compatibility_qualification','business_payload_retirement_receipt'].map(name=>['public',name]);
+  adjacent.push(['app','data_lifecycle_work']);
+  for(const [schemaName,name] of adjacent){
+    const table=native.find(group=>group.name===schemaName).tables.find(table=>table.name===name);assert.ok(table);
+    await target.query(`CREATE TABLE ${schemaName}.${name}(${table.columns.map(column=>'"'+column.column_name+'" '+column.data_type).join(',')})`);
   }
   const files=createTenantObjectFencedMinioClient({pool:target,minioClient:minio});
   await minio.makeBucket('capture-current');const key='tenant/'+fixture.identity.tenantId+'/current.txt',bytes=Buffer.from('current-file-version-one');
