@@ -62,6 +62,7 @@ export async function runBackup(
           sources.push({ id: source.id, type: source.type, required: source.required, result: 'FAIL', artifact: null, sha256: null, bytes: 0, finding: itemFinding });
         }
       }
+      await boundary?.captureRecovery?.(staging);
     } finally {
       await boundary?.release();
     }

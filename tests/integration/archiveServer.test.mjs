@@ -16,12 +16,14 @@ test('ARCH-04 private archive saves lists and reads only the authenticated clien
     const socket = path.join(value.root, 'archive.sock');
     const store = new ArchiveStore(path.join(value.root, 'archive'));
     const events = [];
+    const purgeCalls=[];
     const telemetry = archiveTelemetry(store, value.state);
     server = await startArchiveServer({ archive: { enabled: true, root: store.root, socket,
       max_unprotected_age_seconds: 86400, clients: [
         { id: 'app-a', token_file: secret(value.root, 'token-a', 'synthetic-a'), tenants: ['tenant-a'] },
         { id: 'app-b', token_file: secret(value.root, 'token-b', 'synthetic-b'), tenants: ['tenant-b'] }
-      ] }, store, evidenceStore: new EvidenceStore(value.state), onEvent: event => { events.push(event); telemetry(event); } });
+      ] }, store, evidenceStore: new EvidenceStore(value.state), onEvent: event => { events.push(event); telemetry(event); },
+      purgeProtection:async(client,tenant,operation,input)=>{purgeCalls.push({client,tenant,operation,input});return {state:'PROTECTED'};} });
     const request = (method, route, token, bytes, uploadId) => new Promise((resolve, reject) => {
       const req = http.request({ socketPath: socket, method, path: route,
         headers: { authorization: 'Bearer ' + token,...(uploadId?{'x-archive-upload-id':uploadId}:{}) } }, response => {
@@ -54,6 +56,17 @@ test('ARCH-04 private archive saves lists and reads only the authenticated clien
     const forbiddenProtection=await request('POST','/v1/tenants/tenant-b/protection','synthetic-a',
       JSON.stringify({schema:'isy.archive.protection-request/v1',target_id:'offsite',packages:[{package_id:'r00',root:'a'.repeat(64)}]}));
     assert.equal(forbiddenProtection.status,403);
+    assert.equal((await request('POST','/v1/tenants/tenant-b/purge-protections','synthetic-a','{}')).status,403);
+    assert.equal(purgeCalls.length,0);
+    assert.equal((await request('POST','/v1/tenants/tenant-a/purge-protections','synthetic-a','{}')).status,200);
+    const invalidCompletion=await request('POST','/v1/tenants/tenant-a/purge-protections/purge-a/complete','synthetic-a','{}');
+    assert.equal(invalidCompletion.status,400);
+    assert.equal(JSON.parse(invalidCompletion.bytes.toString()).code,'PURGE_PROTECTION_REQUEST_INVALID');
+    assert.equal(purgeCalls.length,1);
+    const completion={schema:'isy.backup.purge-completion/v1',purge_completed_at:'2026-11-28T00:00:00.000Z'};
+    assert.equal((await request('POST','/v1/tenants/tenant-a/purge-protections/purge-a/complete','synthetic-a',JSON.stringify(completion))).status,200);
+    assert.deepEqual(purgeCalls.map(p=>[p.client,p.tenant,p.operation]),[['app-a','tenant-a',null],['app-a','tenant-a','purge-a']]);
+    assert.deepEqual(purgeCalls[1].input,completion);
     assert.equal((await request('GET', '/v1/tenants/tenant-a/packages', 'wrong-token')).status, 401);
     const content = await request('GET', `/v1/tenants/tenant-a/blobs/${hashA}`, 'synthetic-a');
     assert.equal(content.bytes.toString(), 'revision A');

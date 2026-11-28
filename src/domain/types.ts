@@ -52,6 +52,8 @@ export interface PostgresSourceConfig extends CommonSourceConfig {
   database: string;
   username: string;
   password_file: string;
+  exclude_table_data?: string[];
+  row_security_tables?: string[];
 }
 
 export interface S3SourceConfig extends CommonSourceConfig {
@@ -149,6 +151,8 @@ export interface CapturedSource {
   sha256: string | null;
   bytes: number;
   entries?: number;
+  excluded_table_data?: string[];
+  row_security_tables?: string[];
   finding?: Finding;
 }
 

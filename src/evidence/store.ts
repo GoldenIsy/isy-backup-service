@@ -31,6 +31,7 @@ interface SourceSummary {
 }
 
 interface TargetSummary {
+  tenant_recovery?:import('../runtime/tenantRecoveryCapture.js').TenantRecoveryVerification[];
   id: string;
   provider_class: 'filesystem' | 's3' | 'rclone';
   required: boolean;

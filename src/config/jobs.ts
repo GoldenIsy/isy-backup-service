@@ -49,12 +49,21 @@ function repositoriesOverlap(first: string, second: string): boolean {
 function validateServiceSemantics(config: BackupServiceConfig): void {
   assertJobActivation(config);
   assertSeparate(config.state_directory, config.staging_directory, 'state and staging directories');
+  if(config.tenant_purge_api?.enabled){
+    if(config.archive?.enabled)throw new BackupError('CONFIG_INVALID',2,'enabled archive already owns the tenant application API','config');
+    const clients=new Set<string>();
+    for(const client of config.tenant_purge_api.clients){
+      if(clients.has(client.id))throw new BackupError('CONFIG_INVALID',2,'duplicate tenant purge client','config');
+      clients.add(client.id);validateSecretFile(client.token_file,'tenant purge application token');
+    }
+  }
   const loaded = { config, sha256: '' };
   for (const job of config.jobs) {
     if (job.consistency) validateSecretFile(job.consistency.token_file, 'capture application token');
     if (job.consistency?.archive_references && (config.archive?.enabled !== true || job.id !== 'production-data')) {
       throw new BackupError('CONFIG_INVALID', 2, 'archive references require the enabled production-data job', 'config');
     }
+    if(job.consistency?.tenant_purge_references&&job.id!=='production-data')throw new BackupError('CONFIG_INVALID',2,'tenant recovery references require production-data','config');
     validateConfigCandidate(resolveJob(loaded, job.id).config);
     for (const source of job.sources) {
       if (source.type === 'filesystem' || source.type === 'vaultwarden') {

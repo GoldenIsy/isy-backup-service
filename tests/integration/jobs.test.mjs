@@ -225,18 +225,41 @@ test('ARCH-05 a new local commit remains pending until its own capture is backed
   } finally { value.cleanup(); }
 });
 
-async function quiescedJobFixture(t,references=false) {
+async function quiescedJobFixture(t,references=false,purgeReferences=false) {
   const value=jobFixture(references);
   const socket=path.join(value.root,'capture.sock');
   const tokenFile=path.join(value.root,'capture-token');
   fs.writeFileSync(tokenFile,'synthetic-capture-token',{mode:0o600});
   const paused=path.join(value.root,'paused');const captured=path.join(value.root,'captured-manifest.json');
   const calls=[];
+  const {sha256}=await import('../../dist/domain/identity.js');
+  const {canonicalJson}=await import('../../dist/config/load.js');
+  const recoveryBytes=new Map([['old-version',Buffer.from('hidden old tenant bytes')],['new-version',Buffer.from('hidden new tenant bytes')]]);
+  const purgeInventory={schema:'isyreport.tenant-recovery-inventory/v1',tenant_id:'tenant-a',deletion_id:'deletion-a',source_incarnation:'source-a',
+    catalog_sha256:'c'.repeat(64),object_store_sha256:'f'.repeat(64),datasets:[],objects:[...recoveryBytes].map(([version,bytes])=>({bucket:'attachments',object_key:'tenant/tenant-a/file.bin',
+      version_id:version,is_delete_marker:false,is_latest:false,size:bytes.length,sha256:sha256(bytes),owner_class:'rxdb.attachments'}))};
+  purgeInventory.objects.push({bucket:'attachments',object_key:'tenant/tenant-a/file.bin',version_id:'delete-marker',is_delete_marker:true,
+    is_latest:true,size:0,sha256:null,owner_class:'rxdb.attachments'});
+  const coverage={tenant_id:'tenant-a',deletion_id:'deletion-a',source_incarnation:'source-a',inventory_sha256:sha256(canonicalJson(purgeInventory))};
+  const secondInventory=structuredClone(purgeInventory);secondInventory.tenant_id='tenant-b';secondInventory.deletion_id='deletion-b';
+  for(const object of secondInventory.objects)object.object_key=object.object_key.replace('tenant-a','tenant-b');
+  const secondCoverage={tenant_id:'tenant-b',deletion_id:'deletion-b',source_incarnation:'source-a',inventory_sha256:sha256(canonicalJson(secondInventory))};
+  const captureRoot=path.join(value.root,'captured-recovery');
   const server=http.createServer(async(req,res)=>{
     const chunks=[];for await(const chunk of req)chunks.push(chunk);
     const body=JSON.parse(Buffer.concat(chunks).toString());calls.push(req.url);
     assert.equal(req.headers.authorization,'Bearer synthetic-capture-token');
     if(req.url==='/v1/captures')fs.writeFileSync(paused,'writes paused');
+    else if(req.url==='/v1/captures/tenant-purge-references'){
+      assert.equal(fs.existsSync(paused),true);
+      res.setHeader('content-type','application/json');
+      res.end(JSON.stringify({schema:'isy.backup.tenant-purge-requirements/v3',capture_id:body.capture_id,
+        requirements:[coverage,secondCoverage],inventories:[purgeInventory,secondInventory],blocked:[]}));return;
+    }else if(req.url==='/v1/captures/tenant-purge-object'){
+      assert.equal(fs.existsSync(paused),true);assert.equal(body.tenant_id,'tenant-a');
+      const bytes=recoveryBytes.get(body.version_id);assert.ok(bytes);assert.equal(body.sha256,sha256(bytes));
+      res.setHeader('content-type','application/octet-stream');res.end(bytes);return;
+    }
     else if(req.url==='/v1/captures/archive-references'){
       assert.equal(fs.existsSync(paused),true,'references must belong to the paused database');
       res.setHeader('content-type','application/json');
@@ -248,16 +271,19 @@ async function quiescedJobFixture(t,references=false) {
   });
   await new Promise(resolve=>server.listen(socket,resolve));
   t.after(async()=>{await new Promise(resolve=>server.close(resolve));value.cleanup();});
-  value.config.jobs[0].consistency={strategy:'quiesced',socket,token_file:tokenFile,max_pause_seconds:120,...(references?{archive_references:true}:{})};
+  value.config.jobs[0].consistency={strategy:'quiesced',socket,token_file:tokenFile,max_pause_seconds:120,
+    ...(references?{archive_references:true}:{}),...(purgeReferences?{tenant_purge_references:true}:{})};
   const provider=fakeRestic(value);
   const check=`if (operation === 'backup') {
     const fs=require('node:fs');if(fs.existsSync(${JSON.stringify(paused)}))process.exit(37);
-    fs.copyFileSync(require('node:path').join(args[args.indexOf('backup')+1],'manifest.json'),${JSON.stringify(captured)});
+    const staging=args[args.indexOf('backup')+1];
+    fs.copyFileSync(require('node:path').join(staging,'manifest.json'),${JSON.stringify(captured)});
+    if(fs.existsSync(require('node:path').join(staging,'tenant-recovery')))fs.cpSync(require('node:path').join(staging,'tenant-recovery'),require('node:path').join(${JSON.stringify(captureRoot)},'tenant-recovery'),{recursive:true});
   }\n`;
   fs.writeFileSync(provider,fs.readFileSync(provider,'utf8').replace("if (operation === 'backup') process.stdout.write",check+"if (operation === 'backup') process.stdout.write"));
   value.config.tools={restic:provider};
   fs.writeFileSync(path.join(value.source,'current.txt'),'ordinary current content');
-  return {...value,calls,paused,captured,loaded:loadServiceConfig(value.write())};
+  return {...value,calls,paused,captured,coverage,purgeInventory,secondCoverage,secondInventory,captureRoot,recoveryBytes,loaded:loadServiceConfig(value.write())};
 }
 
 async function exerciseQuiescedJob(t,run=runJobBackup) {
@@ -272,6 +298,25 @@ async function exerciseQuiescedJob(t,run=runJobBackup) {
 }
 
 test('ARCH-06 configured capture pauses before sources and resumes before offsite upload',exerciseQuiescedJob);
+
+test('tenant purge capture binds exact source requirements while paused and releases before upload',async t=>{
+  const value=await quiescedJobFixture(t,false,true);
+  const result=await runJobBackup(value.loaded,'production-data');assert.equal(result.receipt.result,'PASS');
+  assert.deepEqual(value.calls,['/v1/captures','/v1/captures/tenant-purge-references','/v1/captures/tenant-purge-object','/v1/captures/tenant-purge-object','/v1/captures/resume']);
+  const manifest=JSON.parse(fs.readFileSync(value.captured,'utf8'));
+  assert.deepEqual(manifest.consistency.tenant_purge_requirements,[value.coverage,value.secondCoverage]);
+  value.recoveryBytes.clear();
+  const {verifyTenantRecoveryFiles}=await import('../../dist/runtime/tenantRecoveryCapture.js');
+  const restored=verifyTenantRecoveryFiles(value.captureRoot,manifest.consistency);
+  assert.deepEqual(restored[0].inventory,value.purgeInventory);
+  assert.deepEqual(restored[1].inventory,value.secondInventory);
+  assert.equal(fs.readdirSync(path.join(value.captureRoot,'tenant-recovery','objects')).length,2,'identical content is captured once per point across tenant inventories');
+  const old=restored[0].inventory.objects.find(o=>o.version_id==='old-version');
+  const file=path.join(value.captureRoot,'tenant-recovery','objects',old.sha256);
+  assert.equal(fs.readFileSync(file,'utf8'),'hidden old tenant bytes');
+  fs.unlinkSync(file);assert.throws(()=>verifyTenantRecoveryFiles(value.captureRoot,manifest.consistency));
+  assert.equal(fs.existsSync(value.paused),false);
+});
 
 test('ARCH-06 failed source capture releases application writes and creates no offsite snapshot',async t=>{
   const value=await quiescedJobFixture(t);fs.rmSync(value.source,{recursive:true});
@@ -324,4 +369,34 @@ test('ARCH-10 backup-only v2 scheduler applies its configured retention after ba
   assert.equal(proof?.result,'PASS',errors);assert.equal(proof.operation.code,'RETENTION_PASS');
   assert.match(fs.readFileSync(path.join(value.root,'forgotten-snapshot'),'utf8'),/--keep-daily/u);
   assert.equal(fs.existsSync(value.archiveRoot),false,'backup-only scheduling adds no archive dependency');
+});
+
+test('tenant purge application API runs in backup-only mode without enabling archive storage or routes',async t=>{
+  const value=jobFixture(false);let child,errors='';
+  const portProbe=net.createServer();await new Promise(resolve=>portProbe.listen(0,'127.0.0.1',resolve));
+  const port=portProbe.address().port;await new Promise(resolve=>portProbe.close(resolve));
+  const token=path.join(value.root,'gc-client-token');fs.writeFileSync(token,'synthetic-gc-only-token',{mode:0o600});
+  value.config.tools={restic:fakeRestic(value)};
+  value.config.service={heartbeat_interval_seconds:5,run_on_start:false,listen_address:'127.0.0.1',port};
+  value.config.tenant_purge_api={enabled:true,socket:path.join(value.root,'gc.sock'),clients:[{id:'gc-only',token_file:token,tenants:['tenant-a']}]};
+  value.config.jobs[0].restore_test={enabled:true,target_id:'offsite',interval_seconds:86400,directory:path.join(value.root,'restore-tests')};
+  t.after(async()=>{if(child?.exitCode===null){const done=new Promise(resolve=>child.once('exit',resolve));child.kill('SIGTERM');await done;}value.cleanup();});
+  child=spawn(process.execPath,['dist/cli/main.js','serve','--config',value.write()],{stdio:['ignore','ignore','pipe']});
+  child.stderr.on('data',bytes=>errors=(errors+bytes).slice(-8000));
+  for(let n=0;n<200&&!fs.existsSync(value.config.tenant_purge_api.socket);n++){
+    assert.equal(child.exitCode,null,errors);await new Promise(resolve=>setTimeout(resolve,25));
+  }
+  assert.equal(fs.existsSync(value.config.tenant_purge_api.socket),true,errors);
+  const request=(route,body)=>new Promise((resolve,reject)=>{const req=http.request({socketPath:value.config.tenant_purge_api.socket,path:route,method:'POST',
+    headers:{authorization:'Bearer synthetic-gc-only-token','content-type':'application/json'}},res=>{
+    const chunks=[];res.on('data',b=>chunks.push(b));res.on('end',()=>resolve({status:res.statusCode,body:JSON.parse(Buffer.concat(chunks))}));
+  });req.on('error',reject);req.end(JSON.stringify(body));});
+  const response=await request('/v1/tenants/tenant-a/purge-protections',{schema:'isy.backup.purge-ensure/v1',operation_id:'gc-only',target_id:'offsite',
+    coverage:{tenant_id:'tenant-a',deletion_id:'delete-a',source_incarnation:'source-a',inventory_sha256:'a'.repeat(64)}});
+  assert.equal(response.status,200,JSON.stringify(response));
+  assert.equal(response.body.reason,'INDEPENDENT_BACKUP_TARGET_REQUIRED');
+  assert.equal((await request('/v1/tenants/tenant-a/packages',{})).status,404,'GC-only credentials cannot publish permanent archive data');
+  assert.equal(fs.existsSync(value.archiveRoot),false);
+  const heartbeat=JSON.parse(fs.readFileSync(path.join(value.state,'jobs-heartbeat.json'),'utf8'));
+  assert.deepEqual(heartbeat.archive,{enabled:false,protection:'NOT_ENABLED'});assert.equal(heartbeat.jobs.length,1);
 });

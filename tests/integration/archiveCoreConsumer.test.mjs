@@ -254,3 +254,128 @@ const r=cp.spawnSync('docker',args,{stdio:'inherit',env:process.env});process.ex
     for(const name of containers.reverse())await docker(['stop','--time','5',name]);value.cleanup();
   }
 });
+
+test('GC composed native tenant deletion retains an encrypted recovery point and restores SQL and hidden object versions after purge',{
+  skip:!process.env.ISY_CORE_CONSUMER_IMAGE||!process.env.ISY_CAPTURE_TOOL_IMAGE,timeout:360000
+},async t=>{
+  const {executable}=await import('../helpers/fixture.mjs');
+  const {runRestoreTest}=await import('../../dist/operations/restoreTest.js');
+  const {protectedPurgeSnapshots}=await import('../../dist/operations/purgeProtection.js');
+  const {runJobForget}=await import('../../dist/operations/jobRetention.js');
+  const value=jobFixture(false),core=fs.realpathSync(process.env.ISY_CORE_SOURCE_ROOT),suffix=crypto.randomUUID().slice(0,8);
+  const network='gc-recovery-'+suffix,pg='gc-pg-'+suffix,objects='gc-objects-'+suffix,backups='gc-backups-'+suffix,consumer='gc-core-'+suffix;
+  const containers=[];let daemon,daemonErrors='',networkCreated=false;
+  const stopDaemon=async()=>{if(daemon?.exitCode===null){const done=new Promise(resolve=>daemon.once('exit',resolve));daemon.kill('SIGTERM');await done;}};
+  const docker=async args=>{
+    const result=await new Promise((resolve,reject)=>{const child=spawn('docker',args,{stdio:['ignore','pipe','pipe']});let stdout='',stderr='';
+      child.stdout.on('data',b=>stdout+=b);child.stderr.on('data',b=>stderr=(stderr+b).slice(-16000));child.once('error',reject);child.once('exit',code=>resolve({code,stdout,stderr}));});
+    assert.equal(result.code,0,result.stderr);return result.stdout.trim();
+  };
+  const signal=(name,body={})=>fs.writeFileSync(path.join(value.root,name+'.json'),JSON.stringify(body));
+  const wait=async name=>{for(let n=0;n<2400;n++){
+    const failure=path.join(value.root,'failed.json');if(fs.existsSync(failure))assert.fail(fs.readFileSync(failure,'utf8'));
+    const file=path.join(value.root,name+'.json');if(fs.existsSync(file))return JSON.parse(fs.readFileSync(file,'utf8'));
+    await new Promise(resolve=>setTimeout(resolve,100));}assert.fail('GC fixture signal missing: '+name);};
+  try{
+    await docker(['network','create','--internal',network]);networkCreated=true;
+    await docker(['run','--pull','never','--rm','-d','--name',pg,'--network',network,'--env','POSTGRES_HOST_AUTH_METHOD=trust',
+      '--env','POSTGRES_DB=gc_source','--mount',`type=bind,src=${path.join(core,'tools/test/database-migration/supported-release-schema.sql')},dst=/docker-entrypoint-initdb.d/001_test_bootstrap.sql,readonly`,
+      '--mount',`type=bind,src=${path.join(core,'backend/db/migrations')},dst=/docker-entrypoint-initdb.d/migrations,readonly`,
+      '--mount',`type=bind,src=${path.join(core,'backend/db/data-migrations')},dst=/docker-entrypoint-initdb.d/data-migrations,readonly`,'postgres:16']);containers.push(pg);
+    await docker(['run','--pull','never','--rm','-d','--name',objects,'--network',network,'--env','MINIO_ROOT_USER=synthetic',
+      '--env','MINIO_ROOT_PASSWORD=synthetic-only','minio/minio:latest','server','/data']);containers.push(objects);
+    await docker(['run','--pull','never','--rm','-d','--name',backups,'--network',network,'--env','MINIO_ROOT_USER=synthetic',
+      '--env','MINIO_ROOT_PASSWORD=synthetic-only','minio/minio:latest','server','/data']);containers.push(backups);
+    let ready=false;
+    for(let n=0;n<120;n++){
+      try{const result=await docker(['exec',pg,'psql','--host','127.0.0.1','-U','postgres','-d','gc_source','-Atc',
+        "SELECT to_regclass('public.database_instance_identity') IS NOT NULL"]);if(result==='t'){ready=true;break;}}catch{}
+      await new Promise(resolve=>setTimeout(resolve,250));
+    }assert.ok(ready,'native Core schema must initialize');
+    await docker(['exec',pg,'psql','--host','127.0.0.1','-U','postgres','-d','postgres','--set','ON_ERROR_STOP=1','-c',
+      'CREATE ROLE gc_verifier LOGIN CREATEDB NOSUPERUSER NOBYPASSRLS']);
+    const tools={};
+    for(const binary of ['restic','pg_dump','pg_restore','psql'])tools[binary]=executable(value.root,'gc-'+binary,`#!/usr/bin/env node
+const cp=require('node:child_process');const envKeys=['RESTIC_PASSWORD_FILE','RESTIC_CACHE_DIR','TMPDIR','PGPASSFILE','AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY'];
+const r=cp.spawnSync('docker',['run','--pull','never','--rm','--network',${JSON.stringify(network)},'--user',${JSON.stringify(process.getuid()+':'+process.getgid())},
+ '--mount',${JSON.stringify('type=bind,src='+value.root+',dst='+value.root)},...envKeys.flatMap(k=>process.env[k]?['--env',k]:[]),
+ '--entrypoint',${JSON.stringify(binary)},${JSON.stringify(process.env.ISY_CAPTURE_TOOL_IMAGE)},...process.argv.slice(2)],{stdio:'inherit',env:process.env});process.exit(r.status??1);
+`);
+    value.config.tools=tools;
+    const target=value.config.jobs[0].targets[0];target.type='s3';target.repository=`s3:http://${backups}:9000/gc-backups`;
+    target.environment_secret_files={AWS_ACCESS_KEY_ID:secret(value.root,'s3-key','synthetic'),AWS_SECRET_ACCESS_KEY:secret(value.root,'s3-secret','synthetic-only')};
+    const password=secret(value.root,'postgres.pgpass','*:*:*:*:synthetic-only');
+    const {createRequire}=await import('node:module');
+    const {backupDataExclusions}=createRequire(import.meta.url)(path.join(core,'backend/src/record-collector/schema.js'));
+    value.config.jobs[0].sources=[{id:'postgres',type:'postgres',required:true,host:pg,port:5432,database:'gc_source',username:'postgres',password_file:password,
+      exclude_table_data:[...backupDataExclusions]}];
+    value.config.jobs[0].consistency={strategy:'quiesced',socket:path.join(value.root,'capture.sock'),token_file:secret(value.root,'capture-token','synthetic-gc-capture'),
+      max_pause_seconds:180,tenant_purge_references:true};
+    value.config.jobs[0].restore_test={enabled:true,target_id:'offsite',interval_seconds:86400,directory:path.join(value.root,'restore-tests'),
+      postgres_verifier:{host:pg,port:5432,username:'gc_verifier',password_file:password,maintenance_database:'postgres',database_prefix:'gcverify'}};
+    const portProbe=net.createServer();await new Promise(resolve=>portProbe.listen(0,'127.0.0.1',resolve));
+    const port=portProbe.address().port;await new Promise(resolve=>portProbe.close(resolve));
+    value.config.service={heartbeat_interval_seconds:5,run_on_start:false,listen_address:'127.0.0.1',port};
+    value.config.tenant_purge_api={enabled:true,socket:path.join(value.root,'application.sock'),
+      clients:[{id:'core-gc',token_file:secret(value.root,'application.token','synthetic-core-gc'),tenants:['11111111-1111-4111-8111-111111111111']}]};
+    const configFile=value.write(),loaded=loadServiceConfig(configFile),job=resolveJob(loaded,'production-data');
+    await initializeRepository(target,tools);
+    // This historical clock fixture has no tenant coverage and cannot grant
+    // deletion. It proves a pending purge forces verification of the NEW point
+    // even while the general daily restore-test interval is still fresh.
+    const store=new EvidenceStore(job.config.state_directory),now=new Date().toISOString();
+    store.recordCommandOperation({operationId:crypto.randomUUID(),kind:'restore-test',commandId:null,state:'PASS',code:'RESTORE_TEST_PASS',
+      startedAt:now,completedAt:now,configSha256:loaded.sha256,image:(await import('../../dist/runtime/version.js')).imageIdentity(),
+      targets:[{id:'offsite',provider_class:'s3',required:true,result:'PASS',snapshot_id:'a'.repeat(64),verification:'RESTORE_TEST',verified_at:now,code:'RESTORE_TEST_PASS'}]});
+    daemon=spawn(process.execPath,['dist/cli/main.js','serve','--config',configFile],{stdio:['ignore','ignore','pipe']});
+    daemon.stderr.on('data',bytes=>daemonErrors=(daemonErrors+bytes).slice(-16000));
+    for(let n=0;n<200&&!fs.existsSync(value.config.tenant_purge_api.socket);n++){
+      assert.equal(daemon.exitCode,null,daemonErrors);await new Promise(resolve=>setTimeout(resolve,25));
+    }
+    assert.equal(fs.existsSync(value.config.tenant_purge_api.socket),true,daemonErrors);
+    const mounts=[['backend/src','/app/src'],['backend/db','/app/db'],['backend/seed','/app/seed'],['shared','/app/shared'],
+      ['tools/test/database-migration','/app/tools/test/database-migration']].flatMap(([from,to])=>[
+      '--mount',`type=bind,src=${path.join(core,from)},dst=${to},readonly`]);
+    await docker(['run','--pull','never','--rm','-d','--name',consumer,'--network',network,'--read-only','--user',`${process.getuid()}:${process.getgid()}`,
+      '--tmpfs','/tmp:rw,nosuid,nodev,size=64m',...mounts,'--mount',`type=bind,src=${value.root},dst=${value.root}`,
+      '--mount',`type=bind,src=${path.resolve('tests/helpers/coreTenantGarbageCollection.cjs')},dst=/gc/consumer.cjs,readonly`,
+      '--env',`GC_FIXTURE_ROOT=${value.root}`,'--env',`DATABASE_URL=postgresql://postgres@${pg}:5432/gc_source`,
+      '--env',`DATABASE_URL_ADMIN=postgresql://postgres@${pg}:5432/gc_source`,'--env','NODE_ENV=test',
+      '--env','JWT_SECRET=synthetic-core-gc-jwt-secret-only','--env','REFRESH_TOKEN_SECRET=synthetic-core-gc-refresh-secret-only',
+      '--env',`MINIO_URL=http://${objects}:9000`,'--env','MINIO_PORT=9000','--env','MINIO_ACCESS_KEY=synthetic','--env','MINIO_SECRET_KEY=synthetic-only',
+      process.env.ISY_CORE_CONSUMER_IMAGE,'node','/gc/consumer.cjs']);containers.push(consumer);
+    const source=await wait('ready');let firstRestore;
+    for(let n=0;n<2400;n++){
+      assert.equal(daemon.exitCode,null,daemonErrors);
+      const failedRestore=store.latestReceipt(r=>r.operation.kind==='restore-test'&&r.result==='FAIL'&&r.operation.started_at>now);
+      assert.ok(failedRestore===null,JSON.stringify(failedRestore&&{result:failedRestore.result,code:failedRestore.code,
+        targets:failedRestore.targets.map(t=>({id:t.id,result:t.result,code:t.code}))}));
+      firstRestore=store.latestReceipt(r=>r.operation.kind==='restore-test'&&r.result==='PASS'
+        &&r.targets.some(t=>t.tenant_recovery?.some(v=>v.coverage.inventory_sha256===source.coverage.inventory_sha256)));
+      const heartbeat=JSON.parse(fs.readFileSync(path.join(value.state,'jobs-heartbeat.json'),'utf8'));
+      if(firstRestore&&heartbeat.current_operation_id===null)break;
+      await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    assert.equal(firstRestore?.result,'PASS',daemonErrors);
+    assert.deepEqual(firstRestore.targets[0].tenant_recovery,[{coverage:source.coverage,objects_verified:true,sql_verified:true}]);
+    signal('backup-verified');await wait('partial');
+    const protectedPoints=protectedPurgeSnapshots(job,target);assert.equal(protectedPoints.size,1);
+    const point=[...protectedPoints][0];await assert.rejects(runJobForget(loaded,'production-data',target,point),{code:'PURGE_RECOVERY_POINT_REQUIRED'});
+    signal('continue');const purged=await wait('purged');assert.equal(purged.original_versions_absent,true);assert.equal(purged.other_unchanged,true);
+    await stopDaemon();
+    await docker(['rm','--force',objects]);containers.splice(containers.indexOf(objects),1);
+    const postPurgeRestore=await runRestoreTest(job);assert.equal(postPurgeRestore.result,'PASS',JSON.stringify(postPurgeRestore));
+    assert.deepEqual(postPurgeRestore.targets[0].tenant_recovery,[{coverage:source.coverage,objects_verified:true,sql_verified:true}]);
+    assert.ok(protectedPurgeSnapshots(job,target).has(point));
+    assert.equal(fs.existsSync(value.archiveRoot),false,'GC uses Production Data without permanent archive storage');
+    signal('restored');assert.equal((await wait('done')).result,'PASS');
+    assert.equal(await docker(['exec',pg,'psql','--host','127.0.0.1','-U','postgres','-d','gc_source','-Atc',
+      "SELECT count(*) FROM public.customer_public WHERE tenant_id='11111111-1111-4111-8111-111111111111'"]),'0');
+    t.diagnostic(JSON.stringify({result:'PASS',core_source_sha256:sourceIdentity(core),core_image:process.env.ISY_CORE_CONSUMER_IMAGE,
+      source_versions_absent:true,source_object_store_offline:true,automatic_backup_and_fresh_point_restore:true,non_superuser_verifier:true,independent_post_purge_sql_and_versions_restored:true,recovery_days:30}));
+  }finally{
+    await stopDaemon();
+    for(const name of containers.reverse())try{await docker(['rm','--force',name]);}catch{/* --rm may already have removed the exited helper */}
+    if(networkCreated)await docker(['network','rm',network]);value.cleanup();
+  }
+});

@@ -12,6 +12,237 @@ import { EvidenceStore } from '../../dist/evidence/store.js';
 import { runRestore } from '../../dist/operations/restore.js';
 import { jobFixture } from '../helpers/jobs.mjs';
 
+async function tenantRecoveryBoundary(fields,bytes=Buffer.from('exact hidden recovery version'),datasets=[]) {
+  const {sha256}=await import('../../dist/domain/identity.js'),{canonicalJson}=await import('../../dist/config/load.js');
+  const {captureTenantRecoveryFiles}=await import('../../dist/runtime/tenantRecoveryCapture.js');
+  const inventory={schema:'isyreport.tenant-recovery-inventory/v1',...fields,catalog_sha256:'c'.repeat(64),object_store_sha256:'f'.repeat(64),datasets,
+    objects:[{bucket:'attachments',object_key:'tenant/'+fields.tenant_id+'/original.bin',version_id:'hidden-source-version',
+      is_delete_marker:false,is_latest:true,size:bytes.length,sha256:sha256(bytes),owner_class:'rxdb.attachments'}]};
+  const coverage={...fields,inventory_sha256:sha256(canonicalJson(inventory))};
+  const boundary={enter:async()=>{},release:async()=>{},
+    captureRecovery:async staging=>captureTenantRecoveryFiles(staging,[{coverage,inventory}],async()=>{
+      const {Readable}=await import('node:stream');return Readable.from(bytes);
+    }),
+    evidence:()=>({strategy:'quiesced',state:'RESUMED',capture_id:'fixture-capture',tenant_purge_requirements:[coverage],
+      tenant_purge_recovery_schema:'isy.backup.tenant-recovery-capture/v2'})};
+  return {coverage,boundary};
+}
+
+test('tenant purge recovery verifies native restored SQL and original version bytes after live removal',
+  {skip:!process.env.ISY_CAPTURE_TOOL_IMAGE,timeout:180000},async t=>{
+  const {execFile}=await import('node:child_process'),{promisify}=await import('node:util'),{randomUUID}=await import('node:crypto');
+  const run=promisify(execFile),{resticForFixture}=await import('../helpers/jobs.mjs'),{executable,secret}=await import('../helpers/fixture.mjs');
+  const {runBackup}=await import('../../dist/operations/backup.js'),{runRestoreTest}=await import('../../dist/operations/restoreTest.js');
+  const {reservePurgeProtection,ensurePurgeProtection}=await import('../../dist/operations/purgeProtection.js'),{ownedSnapshots}=await import('../../dist/archive/recovery.js');
+  const value=jobFixture(false),container='isy-gc-recovery-'+randomUUID();let started=false;
+  try{
+    await run('docker',['run','--pull','never','--rm','--detach','--name',container,'--network','none',
+      '--tmpfs','/var/lib/postgresql/data','--env','POSTGRES_HOST_AUTH_METHOD=trust',
+      '--mount','type=bind,src='+value.root+',dst='+value.root,'postgres:16']);started=true;
+    let ready=false;
+    for(let n=0;n<60;n++){try{await run('docker',['exec',container,'pg_isready','--host','127.0.0.1','-U','postgres']);ready=true;break;}
+      catch{await new Promise(resolve=>setTimeout(resolve,500));}}
+    assert.equal(ready,true,'native disposable PostgreSQL must be ready');
+    const sql=async(database,command)=>(await run('docker',['exec',container,'psql','--host','127.0.0.1','-U','postgres','-d',database,
+      '--no-align','--tuples-only','--quiet','--set','ON_ERROR_STOP=1','--command',command])).stdout.trim();
+    await sql('postgres','CREATE DATABASE gc_source');
+    const tenant='11111111-1111-4111-8111-111111111111',other='22222222-2222-4222-8222-222222222222';
+    await sql('gc_source',`CREATE TABLE public.tenant(id uuid PRIMARY KEY,_deleted boolean,configuration jsonb);
+      CREATE TABLE public.document(id uuid PRIMARY KEY,tenant_id uuid NOT NULL REFERENCES public.tenant(id),body text);
+      INSERT INTO public.tenant VALUES('${tenant}',true,'{"program":"preserved definition"}'),('${other}',false,'{"program":"survivor"}');
+      INSERT INTO public.document VALUES('33333333-3333-4333-8333-333333333333','${tenant}','original relational body'),
+        ('44444444-4444-4444-8444-444444444444','${other}','surviving relational body')`);
+    const datasets=[];
+    for(const name of ['tenant','document']){
+      const observed=JSON.parse(await sql('gc_source',`SELECT json_build_object('rows',count(*),'sha256',
+        encode(sha256(COALESCE(string_agg(fingerprint,''::bytea ORDER BY fingerprint),''::bytea)),'hex'))
+        FROM (SELECT sha256(convert_to(to_jsonb(d)::text,'UTF8')) AS fingerprint FROM public.${name} d
+          WHERE ${name==='tenant'?'id':'tenant_id'}='${tenant}') source`));
+      datasets.push({dataset:'public.'+name,rows:observed.rows,bytes:0,sha256:observed.sha256,owner_class:'portable'});
+    }
+    const {coverage,boundary}=await tenantRecoveryBoundary({tenant_id:tenant,deletion_id:'delete-native',
+      source_incarnation:'55555555-5555-4555-8555-555555555555'},Buffer.from('original file before purge'),datasets);
+    const tools={restic:await resticForFixture(value)};
+    for(const binary of ['psql','pg_dump','pg_restore'])tools[binary]=executable(value.root,'native-'+binary,
+      `#!/usr/bin/env node\nconst cp=require('node:child_process');const args=['exec','--user',${JSON.stringify(process.getuid()+':'+process.getgid())},${JSON.stringify(container)},${JSON.stringify(binary)},...process.argv.slice(2)];const r=cp.spawnSync('docker',args,{stdio:'inherit',env:process.env});process.exit(r.status??1);\n`);
+    const password=secret(value.root,'postgres.pgpass','127.0.0.1:5432:*:postgres:synthetic');
+    value.config.tools=tools;
+    value.config.jobs[0].sources=[{id:'postgres',type:'postgres',required:true,host:'127.0.0.1',port:5432,
+      database:'gc_source',username:'postgres',password_file:password}];
+    value.config.jobs[0].restore_test={enabled:true,target_id:'offsite',interval_seconds:86400,directory:path.join(value.root,'restored'),
+      postgres_verifier:{host:'127.0.0.1',port:5432,username:'postgres',password_file:password,maintenance_database:'postgres',database_prefix:'gcverify'}};
+    const loaded=loadServiceConfig(value.write()),job=resolveJob(loaded,'production-data'),target=job.config.targets[0];
+    const ensure={schema:'isy.backup.purge-ensure/v1',operation_id:'native-source-purge',target_id:target.id,coverage};
+    let wakes=0;
+    assert.equal((await ensurePurgeProtection(loaded,'app',tenant,ensure,()=>wakes++)).schema,'isy.backup.purge-waiting/v1');
+    assert.equal(wakes,0,'a local filesystem target cannot request destructive tenant admission');
+    await initializeRepository(target,tools);assert.equal((await runBackup(job,new Date(),'local-manual',undefined,boundary)).result,'PASS');
+    await sql('gc_source',`DELETE FROM public.document WHERE tenant_id='${tenant}'; DELETE FROM public.tenant WHERE id='${tenant}'`);
+    assert.equal(await sql('gc_source',`SELECT count(*) FROM public.document WHERE tenant_id='${tenant}'`),'0');
+    const restore=await runRestoreTest(job);assert.equal(restore.result,'PASS',JSON.stringify(restore));
+    assert.deepEqual(restore.targets[0].tenant_recovery,[{coverage,objects_verified:true,sql_verified:true}]);
+    const point=(await ownedSnapshots(job,target))[0];
+    const protection=await reservePurgeProtection(loaded,'app',tenant,{schema:'isy.backup.purge-protection-request/v1',
+      operation_id:'native-source-purge',target_id:target.id,snapshot_id:point.id,coverage});
+    assert.equal(protection.sql_verified,true);assert.equal(protection.object_versions_verified,true);
+    assert.equal((await ensurePurgeProtection(loaded,'app',tenant,ensure,()=>wakes++)).reason,'INDEPENDENT_BACKUP_TARGET_REQUIRED');
+    assert.equal(wakes,0);
+    assert.equal(await sql('gc_source',`SELECT body FROM public.document WHERE tenant_id='${other}'`),'surviving relational body');
+    // A point claiming the same inventory with the tenant's SQL missing must
+    // fail independent verification and cannot receive a deletion permit.
+    assert.equal((await runBackup(job,new Date(),'local-manual',undefined,boundary)).result,'PASS');
+    const incomplete=await runRestoreTest(job);assert.equal(incomplete.result,'FAIL');
+    assert.equal(incomplete.targets[0].code,'TENANT_RECOVERY_SQL_MISMATCH');
+    const wrongPoint=(await ownedSnapshots(job,target)).find(p=>p.id!==point.id);
+    await assert.rejects(reservePurgeProtection(loaded,'app',tenant,{schema:'isy.backup.purge-protection-request/v1',
+      operation_id:'incomplete-source-purge',target_id:target.id,snapshot_id:wrongPoint.id,coverage}),{code:'PURGE_RESTORE_PROOF_REQUIRED'});
+    assert.equal(await sql('postgres',"SELECT count(*) FROM pg_database WHERE datname LIKE 'gcverify_%'"),'0','isolated verifier databases must be cleaned');
+    t.diagnostic('PASS native PostgreSQL relationships/configuration and original object bytes restored with source tenant absent; surviving tenant unchanged');
+  }finally{
+    if(started)await run('docker',['rm','--force',container]);value.cleanup();
+  }
+});
+
+test('tenant purge protection survives restart, rotation and explicit forget until completion plus 30 days',
+  {skip:!process.env.ARCHIVE_TEST_RESTIC&&!process.env.ISY_CAPTURE_TOOL_IMAGE,timeout:180000},async t=>{
+  const {resticForFixture}=await import('../helpers/jobs.mjs');
+  const {runBackup}=await import('../../dist/operations/backup.js');
+  const {ownedSnapshots}=await import('../../dist/archive/recovery.js');
+  const {reservePurgeProtection,completePurgeProtection,protectedPurgeSnapshots,cancelPurgeProtection}=await import('../../dist/operations/purgeProtection.js');
+  const {runJobForget,runJobRetention}=await import('../../dist/operations/jobRetention.js');
+  const value=jobFixture(false);
+  try{
+    value.config.tools={restic:await resticForFixture(value)};
+    value.config.jobs[0].targets[0].retention={keep_daily:1};
+    const loaded=loadServiceConfig(value.write()),job=resolveJob(loaded,'production-data'),target=job.config.targets[0];
+    await initializeRepository(target,job.config.tools);
+    const {coverage,boundary}=await tenantRecoveryBoundary({tenant_id:'tenant-a',deletion_id:'deletion-a',source_incarnation:'source-a'});
+    fs.writeFileSync(path.join(value.source,'current.txt'),'independently recoverable');
+    const backup=await runBackup(job,new Date('2026-10-01T00:00:00Z'),'local-manual',undefined,boundary);
+    assert.equal(backup.result,'PASS');
+    const point=(await ownedSnapshots(job,target))[0];
+    const request={schema:'isy.backup.purge-protection-request/v1',operation_id:'purge-a',target_id:target.id,snapshot_id:point.id,coverage};
+    await assert.rejects(reservePurgeProtection(loaded,'app','tenant-a',request),{code:'PURGE_RESTORE_PROOF_REQUIRED'});
+    // The existing restore-test port verifies encrypted file bytes in a fresh
+    // directory; no tenant live data is consulted by the protection owner.
+    const {runRestoreTest}=await import('../../dist/operations/restoreTest.js');
+    value.config.jobs[0].restore_test={enabled:true,target_id:target.id,interval_seconds:86400,directory:path.join(value.root,'restore-tests')};
+    const configured=loadServiceConfig(value.write()),selected=resolveJob(configured,'production-data');
+    fs.unlinkSync(path.join(value.source,'current.txt'));
+    // runRestoreTest selects the latest actual backup receipt independent of
+    // config identity, then records its verified result for the new config.
+    assert.equal((await runRestoreTest(selected)).result,'PASS');
+    const reservedAt=new Date();
+    const protectedPoint=await reservePurgeProtection(configured,'app','tenant-a',request,reservedAt);
+    await reservePurgeProtection(configured,'app','tenant-a',{...request,operation_id:'replace-a'},reservedAt);
+    await reservePurgeProtection(configured,'app','tenant-a',{...request,operation_id:'cancel-a'},reservedAt);
+    assert.throws(()=>cancelPurgeProtection(configured,'other-app','tenant-a','cancel-a',{
+      schema:'isy.backup.purge-cancel/v1',coverage}),{code:'PURGE_PROTECTION_CONFLICT'});
+    const cancelled=cancelPurgeProtection(configured,'app','tenant-a','cancel-a',{schema:'isy.backup.purge-cancel/v1',coverage});
+    assert.equal(cancelled.schema,'isy.backup.purge-cancelled/v1');
+    await assert.rejects(reservePurgeProtection(configured,'app','tenant-a',{...request,operation_id:'cancel-a'}),{code:'PURGE_OPERATION_CANCELLED'});
+    assert.equal(protectedPoint.recoverable_until,null);
+    assert.deepEqual(await reservePurgeProtection(configured,'app','tenant-a',request),protectedPoint,'lost reservation ACK replays the durable response');
+    assert.ok(protectedPurgeSnapshots(selected,target,new Date(reservedAt.getTime()+90*86400000)).has(point.id),'unfinished work has no lease expiry');
+    await assert.rejects(runJobForget(configured,'production-data',target,point.id),{code:'PURGE_RECOVERY_POINT_REQUIRED'});
+    await assert.rejects(runJobForget(configured,'production-data',target,point.id.slice(0,8)),{code:'PURGE_RECOVERY_POINT_REQUIRED'});
+    fs.writeFileSync(path.join(value.source,'current.txt'),'newer snapshot after the purge recovery point');
+    assert.equal((await runBackup(selected,new Date(),'local-manual',undefined,boundary)).result,'PASS');
+    assert.equal((await runRestoreTest(selected)).result,'PASS');
+    const replacement=(await ownedSnapshots(selected,target)).find(p=>p.id!==point.id);
+    const replaced=await reservePurgeProtection(configured,'app','tenant-a',{...request,schema:'isy.backup.purge-replace/v1',
+      operation_id:'replace-a',expected_snapshot_id:point.id,snapshot_id:replacement.id});
+    assert.equal(replaced.snapshot_id,replacement.id);
+    assert.ok(protectedPurgeSnapshots(selected,target).has(point.id),'replacement retains the old proof through acknowledgement and the recovery deadline');
+    assert.ok(protectedPurgeSnapshots(selected,target).has(replacement.id));
+    const {retentionCandidates}=await import('../../dist/adapters/targets/restic.js');
+    const removing=await retentionCandidates(target,selected.config.tools,{keep_daily:1});
+    assert.ok(removing.includes(point.id),'fixture must make the protected point a real rotation candidate');
+    const wrong={...request,coverage:{...coverage,inventory_sha256:'b'.repeat(64)}};
+    await assert.rejects(reservePurgeProtection(configured,'app','tenant-a',wrong),{code:'PURGE_PROTECTION_CONFLICT'});
+    await assert.rejects(reservePurgeProtection(configured,'app','tenant-b',request),{code:'PURGE_PROTECTION_TENANT_MISMATCH'});
+    assert.throws(()=>completePurgeProtection(configured,'other-app','tenant-a','purge-a',{schema:'isy.backup.purge-completion/v1',purge_completed_at:new Date().toISOString()}),{code:'PURGE_PROTECTION_NOT_FOUND'});
+    const completionTime=new Date(),completion={schema:'isy.backup.purge-completion/v1',purge_completed_at:completionTime.toISOString()};
+    const completed=completePurgeProtection(configured,'app','tenant-a','purge-a',completion,completionTime);
+    assert.equal(Date.parse(completed.recoverable_until)-completionTime.getTime(),30*86400000);
+    assert.deepEqual(completePurgeProtection(configured,'app','tenant-a','purge-a',completion),completed);
+    const second=await reservePurgeProtection(configured,'app','tenant-a',{...request,operation_id:'purge-second'},reservedAt);
+    assert.equal(second.snapshot_id,point.id);
+    assert.ok(protectedPurgeSnapshots(selected,target,new Date(Date.parse(completed.recoverable_until)+1)).has(point.id),'another unfinished operation retains the shared point');
+    completePurgeProtection(configured,'app','tenant-a','purge-second',completion,completionTime);
+    completePurgeProtection(configured,'app','tenant-a','replace-a',completion,completionTime);
+    assert.ok(protectedPurgeSnapshots(selected,target,new Date(Date.parse(completed.recoverable_until)-1)).has(point.id));
+    assert.equal(protectedPurgeSnapshots(selected,target,new Date(completed.recoverable_until)).size,0,'the boundary releases to ordinary retention');
+    // Scheduled rotation uses the same provider-owned guard as explicit forget.
+    assert.equal((await runJobRetention(configured,'production-data',target)).result,'PASS');
+    assert.ok((await ownedSnapshots(selected,target)).some(p=>p.id===point.id));
+    const ledger=path.join(selected.config.state_directory,'purge-protections.json'),savedLedger=fs.readFileSync(ledger);
+    try{
+      fs.writeFileSync(ledger,'{"schema":"broken"}');
+      await assert.rejects(runJobForget(configured,'production-data',target,point.id),{code:'PURGE_PROTECTION_STATE_INVALID'});
+      const held=await runJobRetention(configured,'production-data',target);
+      assert.equal(held.result,'FAIL');assert.equal(held.code,'PURGE_PROTECTION_STATE_INVALID');
+      assert.ok((await ownedSnapshots(selected,target)).some(p=>p.id===point.id));
+    }finally{fs.writeFileSync(ledger,savedLedger);}
+    t.diagnostic(JSON.stringify({result:'PASS',snapshot:point.id,unfinished_hold:'durable',post_completion_days:30}));
+  }finally{value.cleanup();}
+});
+
+function find(root, name) {
+  const result = [];
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    const file = path.join(root, entry.name);
+    if (entry.isDirectory()) result.push(...find(file, name));
+    else if (entry.name === name) result.push(file);
+  }
+  return result;
+}
+
+test('tenant purge pins the exact archive dependency after a newer covering archive is verified',
+  {skip:!process.env.ARCHIVE_TEST_RESTIC&&!process.env.ISY_CAPTURE_TOOL_IMAGE,timeout:240000},async t=>{
+  const {resticForFixture}=await import('../helpers/jobs.mjs');
+  const {runJobBackup}=await import('../../dist/operations/jobs.js');
+  const {runBackup}=await import('../../dist/operations/backup.js');
+  const {runRestoreTest}=await import('../../dist/operations/restoreTest.js');
+  const {ownedSnapshots}=await import('../../dist/archive/recovery.js');
+  const {reservePurgeProtection,protectedPurgeDependencies}=await import('../../dist/operations/purgeProtection.js');
+  const {runJobRetention,runJobForget,readProtectedArchiveSnapshot}=await import('../../dist/operations/jobRetention.js');
+  const value=jobFixture(true);
+  try{
+    value.config.tools={restic:await resticForFixture(value)};
+    for(const job of value.config.jobs){
+      job.targets[0].retention={keep_daily:1};
+      job.restore_test={enabled:true,target_id:'offsite',interval_seconds:86400,directory:path.join(value.root,'restore-'+job.id)};
+    }
+    const store=new ArchiveStore(value.archiveRoot),bytes=Buffer.from('permanent tenant source'),blob=store.putBlob('tenant-a',bytes);
+    const root=store.commitPackage({schema:'isy.archive.package/v1',tenant_id:'tenant-a',package_id:'r00',entity_id:'document',
+      generation:0,predecessor_root:null,metadata:{reason:'qualified source'},objects:[{name:'original',sha256:blob.sha256,bytes:bytes.length}]}).root;
+    const loaded=loadServiceConfig(value.write()),prod=resolveJob(loaded,'production-data'),arc=resolveJob(loaded,'revision-archive');
+    for(const job of [prod,arc])await initializeRepository(job.config.targets[0],job.config.tools);
+    assert.equal((await runJobBackup(loaded,'revision-archive')).receipt.result,'PASS');
+    assert.equal((await runRestoreTest(arc)).result,'PASS');
+    const firstArchive=(await ownedSnapshots(arc,arc.config.targets[0]))[0].id;
+    const {coverage,boundary}=await tenantRecoveryBoundary({tenant_id:'tenant-a',deletion_id:'delete-with-archive',source_incarnation:'source-a'});
+    const evidence=boundary.evidence;boundary.evidence=()=>({...evidence(),archive_requirements:{schema:'isy.archive.requirements/v1',roots:[{tenant_id:'tenant-a',root}]}});
+    fs.writeFileSync(path.join(value.source,'current.txt'),'tenant current body');
+    assert.equal((await runBackup(prod,new Date(),'local-manual',undefined,boundary)).result,'PASS');
+    assert.equal((await runRestoreTest(prod)).result,'PASS');
+    const point=(await ownedSnapshots(prod,prod.config.targets[0]))[0];
+    const protection=await reservePurgeProtection(loaded,'app','tenant-a',{schema:'isy.backup.purge-protection-request/v1',
+      operation_id:'purge-with-archive',target_id:'offsite',snapshot_id:point.id,coverage});
+    assert.equal(protection.dependencies[0].snapshot_id,firstArchive);
+    assert.equal((await runJobBackup(loaded,'revision-archive')).receipt.result,'PASS');
+    assert.equal((await runRestoreTest(arc)).result,'PASS');
+    const current=(await readProtectedArchiveSnapshot(loaded,arc.config.targets[0])).snapshot.id;
+    assert.notEqual(current,firstArchive,'the native archive owner now prefers a newer verified covering point');
+    assert.ok(protectedPurgeDependencies(loaded,arc.config.targets[0],new Date(Date.now()+90*86400000)).has(firstArchive));
+    await assert.rejects(runJobForget(loaded,'revision-archive',arc.config.targets[0],firstArchive),{code:'ARCHIVE_RECOVERY_POINT_REQUIRED'});
+    assert.equal((await runJobRetention(loaded,'revision-archive',arc.config.targets[0])).result,'PASS');
+    assert.ok((await ownedSnapshots(arc,arc.config.targets[0])).some(p=>p.id===firstArchive));
+    t.diagnostic(JSON.stringify({result:'PASS',old_archive_dependency_retained:true,new_covering_archive_verified:true}));
+  }finally{value.cleanup();}
+});
+
 test('ARCH-06/07 real encrypted repositories restore production and complete archive separately',
   { skip: !process.env.ARCHIVE_TEST_RESTIC, timeout: 120000 }, async () => {
   const value = jobFixture(true);

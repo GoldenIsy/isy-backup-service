@@ -1,5 +1,207 @@
 # Archive and separate backups: implementation and findings memory
 
+## Profilectric provider upgrade qualification, 2026-11-28
+
+Core's selected client now requires the HP01/HP02 leased-upload interface. The
+installed Profilectric image (`sha256:140addc56f195af6dbd78f259a30aa078b85e76c675a5087315ebca124525ebe`)
+does not contain that interface. Its current dual-target protection and paired
+restore remain valid; a new provider image must be qualified and deployed before
+the new Core client. No provider image publication or upgrade is claimed here.
+
+The initial `ISY_CAPTURE_TOOL_IMAGE=sha256:fef0bec3cccd66d9f5a416ac7f7a730990b1fd608535ca31c1d9b24b7aa9b357 npm test`
+compiled successfully and finished with137 PASS,2 FAIL,8 explicit opt-in SKIPs.
+The two failures exposed host-relative cross-repository links and an obsolete
+ARCH-04 completion fixture. The links now use canonical repository URLs. The
+fixture requires rejection of `{}` before submitting the documented completion
+schema; tenant authorization and production validation stay unchanged.
+
+`node --test tests/contract/repository-contract.test.mjs tests/integration/archiveServer.test.mjs`
+then passed6/6, exit0, with the separate opt-in ARCH-09 case skipped. The actual
+Core adapter/cold archive recovery and ARCH-06 paired PostgreSQL/MinIO capture
+also passed against current Core source and its dependency-qualified image.
+ARCH-SMOKE stopped at a missing lifecycle identity in its predecessor-DDL
+fixture. That fixture now carries the same minimal input as Core's existing
+`documentArchiveScenario`; it does not qualify migration311 or retirement.
+The repaired smoke exposed the current root collector's additional lifecycle
+table inputs. Those empty adjacent families now use the checked native column
+definitions; the production collector and root assertions remain unchanged.
+The repaired ARCH-SMOKE passed1/1, exit0, in127seconds. It proved backup-only
+compatibility, source transition, paired SQL/files, four required roots, separate
+repositories, cold history, real revision00 render, rotation, tenant isolation,
+recovery, archive-failure retry and four Core/SaaS wire observations.
+Command:
+
+```bash
+ISY_CAPTURE_TOOL_IMAGE=sha256:fef0bec3cccd66d9f5a416ac7f7a730990b1fd608535ca31c1d9b24b7aa9b357 \
+ISY_CORE_CONSUMER_IMAGE=isyreport-backend-test:local-input-7a175548090e89d0c20cdd5103de3f964cb50192583ceba7aaaacee32d61aeec \
+ISY_CORE_SOURCE_ROOT=/home/admin/isyreport/isyreport-core \
+node --test --test-name-pattern='ARCH-SMOKE' tests/integration/archiveCoreConsumer.test.mjs
+```
+
+The earlier FAILs remain retained. The runtime TypeScript did not change during
+these repairs; documentation and existing synthetic test inputs did. This is
+focused final qualification of the demonstrated failures, rather than a relabelled
+PASS for the initial full aggregate.
+
+Exact commands and bounded TAP logs are retained in Core's
+`tmp/production-readiness-execution/20261128/backup-*.tap`. This is local
+qualification, not an immutable publication or production acceptance result.
+
+## Tenant GC local completion, 2026-11-25
+
+Current protocol and configuration are owned by the
+[GC protocol extension](ARCHIVE_AND_SEPARATE_BACKUPS_CONTRACT.md#tenant-purge-recovery-protocol-local-extension-2026-11-25).
+Core's automatic consumer and this provider now have composed disposable proof:
+scheduler-driven encrypted S3 capture, mandatory fresh-point native SQL and hidden
+version verification, protected partial purge, resumption through a new Core
+composition, completion acknowledgement with 30 days recovery, and independent
+post-purge restore after the original object store is removed. Permanent archive
+storage is optional: the default-off `tenant_purge_api` serves only authenticated
+protection routes in backup-only services. Archive-enabled services reuse their
+existing API.
+
+Requirements v3 batch up to 1024 operations; Core bounds metadata at 32 MiB and
+unique payload bytes at 1 GiB per point. Artifact v2 deduplicates content across
+tenants and versions. Ordinary CREATEDB verification runs in a disposable DB;
+transactional temporary RLS disabling is rolled back before cleanup. Protection,
+rotation, explicit forget, replacement and cancellation keep their existing
+single mutation owner. No deployment, devbranch backup activation or Git delivery
+was performed. Current exact results are recorded in Core's
+[GC completion record](../../isyreport-core/docs/DATA_LIFECYCLE_GARBAGE_COLLECTION_IMPLEMENTATION_PLAN.md#6-completion-and-execution-record)
+and the focused detector is mapped in [testing](../TESTING_CONTRACT.md#23-local-integration).
+
+The dated GC0/GC1 checkpoints below preserve intermediate evidence only. Their
+pending/next-step statements and v2 limits are superseded by this completion and
+the active protocol contract.
+
+## Tenant purge protection GC0/GC1 local checkpoint, 2026-11-25
+
+Continuation under the explicit Core implementation goal: the optional capture
+protocol is now v2 and includes complete hash-bound inventories and exact object
+version streams. `runtime/tenantRecoveryCapture.ts` captures hidden payload
+versions and marker/current-version metadata into encrypted artifacts before
+resumption. Independent restore verifies those bytes, imports PostgreSQL into
+fresh isolated databases, installs native constraints and compares typed tenant
+row hashes/counts. Restore receipts carry per-tenant object/SQL verification;
+protection responses expose `sql_verified` and `object_versions_verified`.
+Filesystem-only fixtures cannot become Core's required SQL proof.
+
+Focused provider capture/retention/archive-dependency selection passed **3/3**,
+exit 0 (`/tmp/isyreport-gc-version-provider.tap`). Native PostgreSQL and encrypted
+file reconstruction passed **1/1**, exit 0, with the original tenant SQL absent,
+a surviving tenant unchanged and an incomplete SQL point refused
+(`/tmp/isyreport-gc-native-provider-final.tap`). The native case uses its own
+network-isolated temporary PostgreSQL container and cleans verifier databases,
+container and repository. Commands:
+
+```bash
+./node_modules/.bin/tsc -p tsconfig.json
+ISY_CAPTURE_TOOL_IMAGE=isy-backup-agent:isydocs-dev-current node --test --test-name-pattern='tenant purge' tests/integration/archiveBackup.test.mjs tests/integration/jobs.test.mjs
+ISY_CAPTURE_TOOL_IMAGE=isy-backup-agent:isydocs-dev-current node --test --test-name-pattern='tenant purge recovery verifies native' tests/integration/archiveBackup.test.mjs
+```
+
+The final SQL-file/per-tenant query refinement and source endpoint-identity
+metadata join the next selected run. No full Core destruction/restore journey
+has run yet. Next: finish Core native admission/effects, then point replacement
+and zero-effect reservation reconciliation as needed by that composition.
+Devbranch backup activation and delivery remain excluded. The earlier protocol
+checkpoint below is historical; current v2 wire behavior is authoritative in
+the [protocol contract](ARCHIVE_AND_SEPARATE_BACKUPS_CONTRACT.md).
+
+User authorization: implement Core's accepted GC extension; minimum recovery
+is 30 elapsed days after actual purge completion. No delivery, production
+mutation, independent-target admission or devbranch backup activation.
+
+Implemented conditional provider support in `operations/purgeProtection.ts`:
+closed tenant/source/deletion/inventory binding, exact owned Production Data
+point plus current-config restore proof, durable unexpired-until-completed
+protection, immutable completion/deadline replay, shared-point holds, and exact
+covering archive dependencies. State uses existing job mutation locks and atomic
+fsynced private writes. Ordinary retention and guarded explicit forget enforce
+both production holds and pinned archive dependencies. The existing bearer/
+tenant-authorized application server exposes reserve/complete; quiesced capture
+has an opt-in typed requirements field. Local filesystem proofs expose their
+target type and cannot silently become Core offsite admission.
+
+Commands, all exit 0:
+
+```bash
+./node_modules/.bin/tsc -p tsconfig.json
+ISY_CAPTURE_TOOL_IMAGE=isy-backup-agent:isydocs-dev-current node --test --test-name-pattern='tenant purge' tests/integration/archiveBackup.test.mjs tests/integration/jobs.test.mjs tests/integration/archiveServer.test.mjs
+node --test --test-name-pattern='tenant purge capture|ARCH-04 private archive' tests/integration/jobs.test.mjs tests/integration/archiveServer.test.mjs
+node --test tests/integration/cli.test.mjs
+ISY_CAPTURE_TOOL_IMAGE=isy-backup-agent:isydocs-dev-current node --test --test-name-pattern='tenant purge protection survives' tests/integration/archiveBackup.test.mjs
+```
+
+The first selection has two real encrypted-repository cases and one typed
+capture case (native TAP 4 PASS includes one file with no selected case).
+It verifies refusal of full/abbreviated protected forget, an actual rotation
+candidate, lost-ACK replay and process-independent state reads, no unfinished
+lease expiry, shared holds, the exact 30-day completion boundary, and archive
+dependency protection after a newer covering point is independently restored.
+The second selection passes 2/2 for capture and existing authenticated tenant
+HTTP isolation, including the new protection path. Source compilation passed.
+Disposable repositories/directories were cleaned by their existing fixtures.
+Logs: `/tmp/isyreport-gc-provider-final-20261125.tap` and
+`/tmp/isyreport-gc-provider-protocol-20261125.tap`.
+Final CLI compatibility passed 6/6; the final production-point protection case
+passed 1/1 with corrupt-state refusal in rotation and explicit forget, both
+exit 0. Logs: `/tmp/isyreport-gc-provider-cli-20261125.tap` and
+`/tmp/isyreport-gc-provider-protection-final-20261125.tap`.
+
+Status: **PARTIAL GC1**, not complete tenant recovery qualification. Core's
+sealed customer inventory/capture producer and automatic consumer are absent;
+do not enable `tenant_purge_references` on an existing target. The tests restore
+provider file bytes; they do not import a full purged Core tenant into isolated
+PostgreSQL/MinIO. Replacement-point handoff and a Core post-purge relational
+restore remain open. Existing archive/application retention stays independently
+owned. Continue from Core's [execution checkpoint](../../isyreport-core/docs/DATA_LIFECYCLE_GARBAGE_COLLECTION_IMPLEMENTATION_PLAN.md#local-implementation-checkpoint-2026-11-25).
+
+## History provider slices HP01/HP02, 2026-11-24
+
+The full History implementation goal in Core authorizes these local provider
+dependencies. HP01 adds per-tenant SQLite metadata lookup, bounded package
+pages and exact committed blob ownership; selected manifests remain verified.
+HP02 adds explicit client/tenant upload leases, separate durable ownership,
+owned crash staging, bounded collection through the existing service loop and
+physical usage inventory. The source/cleanup boundary is specified in
+[F03](ARCHIVE_AND_SEPARATE_BACKUPS_CONTRACT.md#f03--safe-immutable-save).
+
+Changed source: `src/archive/metadataIndex.ts`, `uploadOwnership.ts`, `store.ts`,
+the existing private `server.ts` and `src/runtime/jobService.ts`. The existing
+archive filesystem/API tests cover these changes. Pre-existing protection,
+recovery, retention and deployment work in the dirty checkout was preserved;
+task-start copies are under `/tmp/history-provider-baseline/`.
+
+Classification: high-risk storage/collection boundary. Validation hypothesis:
+manifest-derived paging must survive index loss without ordinary scans, while
+expiry can remove only abandoned explicitly owned content. Tests retain shared
+committed bytes, a live upload, held predecessor content and interrupted staging;
+they check exact retry, actor/tenant access, pinned capture and the existing
+job coordinator. No live archive or offsite provider was accessed.
+
+Exact final commands, both exit 0:
+
+```bash
+./node_modules/.bin/tsc -p tsconfig.json
+node --test --test-name-pattern='ARCH-0[2345]|History provider lookup|History upload collection|ARCH-01 one service schedules' tests/integration/archive.test.mjs tests/integration/archiveServer.test.mjs tests/integration/jobs.test.mjs
+```
+
+Native result: 8/8 PASS, no skipped/failed cases; temporary filesystem fixtures
+and the coordinator fixture clean themselves in their existing finally owners.
+Logs: `tmp/history-slices/provider-20261124/{compile,focused,index-red,upload-red}.log`.
+The index and collection reproducers failed before their implementation.
+`git diff --check` passed for the touched source/test paths. No broad suite was
+needed: these detectors cover the affected storage/publication/collector and
+direct coordinator boundary. This is focused local evidence, not a release,
+production activation or composed Core consumer qualification.
+
+Core must explicitly adopt the leased protocol for new result producers in
+HS05. Existing unclassified predecessor uploads remain held; these slices do
+not claim a complete cleanup of historical orphan content. Core's exact
+milestone/source capture (HS04) is the next implementation entry. No commit,
+push, image build or deployment was performed.
+
 State: COMPLETE for local implementation and the qualified normal devbranch path,
 2026-11-11. Production remains unchanged; no build, commit, push, deployment or
 customer activation was performed. This is not release/provider qualification.
@@ -228,50 +430,6 @@ before delivery; archive recovery/config currently imports the in-progress
 Vaultwarden adapter, so an archive-only publication must explicitly resolve
 that source dependency without silently absorbing unrelated monitoring work.
 
-## History provider slices HP01/HP02, 2026-11-24
-
-The full History implementation goal in Core authorizes these local provider
-dependencies. HP01 adds per-tenant SQLite metadata lookup, bounded package
-pages and exact committed blob ownership; selected manifests remain verified.
-HP02 adds explicit client/tenant upload leases, separate durable ownership,
-owned crash staging, bounded collection through the existing service loop and
-physical usage inventory. The source/cleanup boundary is specified in
-[F03](ARCHIVE_AND_SEPARATE_BACKUPS_CONTRACT.md#f03--safe-immutable-save).
-
-Changed source: `src/archive/metadataIndex.ts`, `uploadOwnership.ts`, `store.ts`,
-the existing private `server.ts` and `src/runtime/jobService.ts`. The existing
-archive filesystem/API tests cover these changes. Pre-existing protection,
-recovery, retention and deployment work in the dirty checkout was preserved;
-task-start copies are under `/tmp/history-provider-baseline/`.
-
-Classification: high-risk storage/collection boundary. Validation hypothesis:
-manifest-derived paging must survive index loss without ordinary scans, while
-expiry can remove only abandoned explicitly owned content. Tests retain shared
-committed bytes, a live upload, held predecessor content and interrupted staging;
-they check exact retry, actor/tenant access, pinned capture and the existing
-job coordinator. No live archive or offsite provider was accessed.
-
-Exact final commands, both exit 0:
-
-```bash
-./node_modules/.bin/tsc -p tsconfig.json
-node --test --test-name-pattern='ARCH-0[2345]|History provider lookup|History upload collection|ARCH-01 one service schedules' tests/integration/archive.test.mjs tests/integration/archiveServer.test.mjs tests/integration/jobs.test.mjs
-```
-
-Native result: 8/8 PASS, no skipped/failed cases; temporary filesystem fixtures
-and the coordinator fixture clean themselves in their existing finally owners.
-Logs: `tmp/history-slices/provider-20261124/{compile,focused,index-red,upload-red}.log`.
-The index and collection reproducers failed before their implementation.
-`git diff --check` passed for the touched source/test paths. No broad suite was
-needed: these detectors cover the affected storage/publication/collector and
-direct coordinator boundary. This is focused local evidence, not a release,
-production activation or composed Core consumer qualification.
-
-Core must explicitly adopt the leased protocol for new result producers in
-HS05. Existing unclassified predecessor uploads remain held; these slices do
-not claim a complete cleanup of historical orphan content. Core's exact
-milestone/source capture (HS04) is the next implementation entry. No commit,
-push, image build or deployment was performed.
 
 ## Core lifecycle exact protection integration — 2026-11-19
 
@@ -317,26 +475,3 @@ receipt at its rework plan's `R6 exact local/offsite protection port qualified`
 entry (`graph-20261119T045527Z-2864030-shard-backend-core.backend-unit.scheduled-b59899e8`).
 This is scoped local evidence, not image/provider/release qualification. The
 Core lifecycle goal remains in progress; no commit, push or deployment occurred.
-
-## Profilectric archive interface candidate, 2026-11-28
-
-This candidate isolates leased uploads, indexed metadata reads and exact protected
-archive coverage from the shared checkout. Tenant-purge, RecordCollector capture
-options and the separate Vaultwarden recovery/watchdog project remain outside
-this candidate. Existing backup-only/v2 behavior and immutable package authority
-remain required. The initial shared-source native suite passed139/139 with8
-explicit opt-in skips; actual Core adapter, paired capture and complete cold
-render/recovery smoke passed separately. Those results do not qualify this
-isolated candidate. Its canonical native suite now passed113/113 with6 explicit
-opt-in skips (119 total), and the selected actual Core adapter/cold recovery,
-ARCH-06 paired capture and complete ARCH-SMOKE passed3/3. The smoke retained
-backup-only compatibility, source-loss, exact roots, native old-document render,
-rotation, isolation and recovery/failure controls. Exact logs are
-`backup-archive-only-native.tap` and `backup-archive-only-core-pair.tap` under
-Core's `tmp/production-readiness-execution/20261128/`. Commands were
-`ISY_CAPTURE_TOOL_IMAGE=<qualified-local-tool-image> npm test`, then
-`ISY_CAPTURE_TOOL_IMAGE=<same-image> ISY_CORE_CONSUMER_IMAGE=<qualified-core-image> ISY_CORE_SOURCE_ROOT=<Core-checkout> node --test --test-name-pattern='ARCH-SMOKE|Core adapter survives|ARCH-06 real Core pause' tests/integration/archiveCoreConsumer.test.mjs`.
-The tool/Core image identities and complete source patch are in the adjacent
-candidate receipt. Production dependency audit reported zero advisories; package
-and lock inputs are unchanged. Image publication, target upgrade and production
-acceptance are separate gates.

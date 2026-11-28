@@ -15,6 +15,7 @@ import { readJobOverview, runJobBackup } from '../operations/jobs.js';
 import { runRestoreTest } from '../operations/restoreTest.js';
 import { runJobRetention } from '../operations/jobRetention.js';
 import { readArchiveProtection } from '../archive/protection.js';
+import { reservePurgeProtection,completePurgeProtection,ensurePurgeProtection,cancelPurgeProtection } from '../operations/purgeProtection.js';
 import { ensurePrivateDirectory, writeJsonAtomic } from './atomic.js';
 import { acquireLock } from './lock.js';
 import { terminateActiveCommands } from './process.js';
@@ -60,6 +61,15 @@ export async function runJobService(loaded: LoadedServiceConfig): Promise<void> 
     return [job.id, service.run_on_start ? Date.now() : Math.max(Date.now(),
       (previous?.last_attempt_at ? Date.parse(previous.last_attempt_at) : Date.now()) + job.interval_seconds * 1000)];
   }));
+  let purgeRequested=false,lastPurgeAttempt=0;
+  const purgeProtection=async(clientId:string,tenantId:string,operationId:string|null,request:unknown):Promise<unknown>=>operationId===null
+    ?(request as {schema?:string})?.schema==='isy.backup.purge-ensure/v1'
+      ?ensurePurgeProtection(loaded,clientId,tenantId,request,()=>{purgeRequested=true;
+        due.set('production-data',Math.min(due.get('production-data')??Infinity,Math.max(Date.now(),lastPurgeAttempt+60000)));})
+      :reservePurgeProtection(loaded,clientId,tenantId,request)
+    :(request as {schema?:string})?.schema==='isy.backup.purge-cancel/v1'
+      ?cancelPurgeProtection(loaded,clientId,tenantId,operationId,request)
+      :completePurgeProtection(loaded,clientId,tenantId,operationId,request);
   const allowedCommands = config.control?.enabled ? config.control.allowed_commands ?? [] : [];
   const capabilityByAction = { backup: 'backup.jobs.run.v2', 'repository-check': 'backup.jobs.check.v2',
     'read-data-check': 'backup.jobs.check.v2', 'restore-test': 'backup.jobs.restore-test.v2', cancel: 'backup.jobs.cancel.v2' };
@@ -96,7 +106,14 @@ export async function runJobService(loaded: LoadedServiceConfig): Promise<void> 
       if(config.archive.recovery)recovery=createArchiveRecoveryManager({loaded,primary:archive,onEvent});
       archiveServer = await startArchiveServer({ archive: config.archive, store: archive, evidenceStore: store,onEvent,
         protection:(tenantId,request)=>readArchiveProtection(loaded,archive,tenantId,request),
+        purgeProtection,
         ...(recovery?{recovery}:{}) });
+    }else if(config.tenant_purge_api?.enabled){
+      // Reuse the private application transport/audit owner. This mode has no
+      // permanent archive corpus, archive job or archive read/write capability.
+      const audit=new ArchiveStore(path.join(config.state_directory,'tenant-purge-api'));
+      archiveServer=await startArchiveServer({archive:config.tenant_purge_api,store:audit,evidenceStore:store,
+        onEvent:archiveTelemetry(audit,config.state_directory),purgeOnly:true,purgeProtection});
     }
     if (config.control?.enabled) {
       const settings = config.control;
@@ -191,6 +208,8 @@ export async function runJobService(loaded: LoadedServiceConfig): Promise<void> 
       for (const job of config.jobs) {
         if (stopping || operation !== null || Date.now() < due.get(job.id)!) continue;
         operation = job.id; publish();
+        const purgeRun=job.id==='production-data'&&purgeRequested;
+        if(purgeRun){purgeRequested=false;lastPurgeAttempt=Date.now();}
         try {
           const backedUp = await runJobBackup(loaded, job.id, 'schedule');
           if (!stopping && backedUp.receipt.result === 'PASS' && job.restore_test?.enabled) {
@@ -198,7 +217,7 @@ export async function runJobService(loaded: LoadedServiceConfig): Promise<void> 
             const latest = new EvidenceStore(execution.config.state_directory).latestReceipt(item =>
               item.operation.kind === 'restore-test' && item.operation.config_sha256 === loaded.sha256);
             const last = latest?.operation.completed_at ? Date.parse(latest.operation.completed_at) : 0;
-            if (Date.now() - last >= job.restore_test.interval_seconds * 1000) {
+            if (purgeRun || Date.now() - last >= job.restore_test.interval_seconds * 1000) {
               await runRestoreTest(execution);
             }
           }

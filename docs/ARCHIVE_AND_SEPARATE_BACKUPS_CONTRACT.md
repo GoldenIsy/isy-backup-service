@@ -18,6 +18,131 @@ Status
 
 ## 1. Purpose and precedence
 
+### Tenant purge recovery protocol, local extension (2026-11-25)
+
+Core's [GC requirements](../../isyreport-core/docs/DATA_LIFECYCLE_AND_CLEANUP_CONTRACT.md#11-garbage-collection-and-tenant-purge)
+add durable recovery protection, independently of permanent archive retention.
+Local provider support does not admit Core customer disposal or activate a target.
+
+The existing authenticated tenant application socket accepts:
+
+- `POST /v1/tenants/:tenant/purge-protections` with closed schema
+  `isy.backup.purge-protection-request/v1`, `operation_id`, `target_id`, exact
+  `snapshot_id`, and `coverage`. Coverage contains exactly `tenant_id`,
+  `deletion_id`, `source_incarnation`, `inventory_sha256`.
+- `POST /v1/tenants/:tenant/purge-protections/:operation/complete` with closed
+  schema `isy.backup.purge-completion/v1` and immutable `purge_completed_at`.
+- The same reservation route accepts `isy.backup.purge-ensure/v1` with
+  `operation_id`, `target_id`, `coverage`. It reuses exact verified protected
+  coverage or returns `isy.backup.purge-waiting/v1` and coalesces a wake through
+  the existing Production Data scheduler. That point receives restore testing
+  even when the general restore interval has not elapsed. The Production Data
+  job must enable `restore_test.enabled` with working native restore tooling;
+  disabling verification leaves destruction waiting for proof.
+- `isy.backup.purge-replace/v1` on the reservation route adds
+  `expected_snapshot_id` to the ordinary reservation fields. Under the existing
+  mutation lock, verify equivalent coverage then fsync the replacement. Keep
+  the predecessor as a dependency through the same completion deadline, so an
+  interrupted Core acknowledgement retains both usable proofs.
+- `POST /v1/tenants/:tenant/purge-protections/:operation/cancel` accepts
+  `isy.backup.purge-cancel/v1` and `coverage`. Core must first commit its native
+  zero-effect cancellation. A durable provider cancellation tombstone serializes
+  with reservation, including lost reservation acknowledgements. Destructive
+  partial operations cannot invoke that Core cancellation transition.
+
+Reservation requires a configured mandatory Production Data target, an owned
+immutable encrypted point, the exact coverage in its quiesced/resumed capture
+manifest, and the latest successful matching-config restore verification of that
+point. Archive-enabled sources also require explicit archive requirements and a
+restore-verified covering archive point. Reservation pins that exact dependency,
+even after a newer covering archive becomes the ordinary archive rotation owner.
+Client, tenant, operation, configuration, repository and coverage mismatches fail
+closed. Repeating an identical request replays its durable response.
+
+Protection is fsynced atomically under existing job mutation locks in
+`production-data/purge-protections.json`. Unfinished operations have no expiry;
+pause, worker lease loss and process restart cannot release them. Completion
+sets `recoverable_until` at least 30 elapsed days after the accepted completion,
+and at least 30 days after provider acknowledgement. Lost completion responses
+replay the original deadline. Every dependent operation must expire before a
+shared point can rotate. Normal retention and supported explicit forget
+(including abbreviated Production Data selectors) enforce these holds.
+Malformed state blocks deletion. Equivalent replacement and zero-effect
+cancellation use the guarded durable transitions above; neither releases
+protection for a partially purged source.
+
+`consistency.tenant_purge_references: true` opts Production Data capture into
+`/v1/captures/tenant-purge-references` while the source is paused. The application
+must return schema `isy.backup.tenant-purge-requirements/v3`, matching
+`capture_id`, at most 1024 exact coverage records in `requirements`, their complete
+hash-bound `inventories`, and bounded `blocked` metadata. Inventories bind native
+SQL row counts/hashes and every owned object payload version/delete marker,
+including the current-version identity. Unknown ownership or schema drift grants
+no coverage. The private `POST /v1/captures/tenant-purge-object` port accepts only
+an exact inventory-bound tenant/bucket/key/version/hash while that capture is
+paused. Credentials are never recorded in the manifest.
+
+Before resumption the provider captures each distinct payload once into
+content-addressed `tenant-recovery/objects/<content-sha256>` files and stores each
+full inventory at `tenant-recovery/<inventory-sha256>/inventory.json`. Artifact
+schema is `isy.backup.tenant-recovery-capture/v2`. Core batches sealed operations
+within 32 MiB inventory metadata and 1 GiB distinct payload bytes per point;
+excess operations wait for a later point. Payload hashes deduplicate across
+tenants and versions, while each exact source identity remains in its inventory.
+It checks lengths and original byte hashes; markers remain recovery metadata.
+The encrypted point includes these files and the captured PostgreSQL source.
+Restoration independently verifies the inventory and original file hashes from
+the point, without consulting live source storage. It preserves original version
+identities in metadata; later restoration to S3 must map those identities to new
+versions, rather than claiming it can assign the old server's version IDs.
+Native PostgreSQL restore additionally installs constraints and verifies each
+captured tenant relation's typed row multiset hash/count in a fresh database.
+A `backup_excluded: true` dataset retains its original source count/hash for
+complete purge planning, while recovery requires zero restored rows. This flag
+must exactly match `excluded_table_data` in the saved PostgreSQL capture
+manifest; a claimed exemption without that capture selection fails. Core uses
+its existing eleven-table RecordCollector exclusion manifest, including
+populated temporary windows/keys. Retained protected and business datasets
+still require their original full row multiset. No dataset is omitted from
+Core's catalog-completeness check to make a restore pass.
+An ordinary verifier with CREATEDB owns that disposable database. Its private
+verification transaction temporarily disables RLS on the captured tables and
+rolls back afterwards, preserving restored RLS metadata. The production source
+is never changed; no SUPERUSER/BYPASSRLS verifier grant is required.
+Per-tenant restore evidence distinguishes `sql_verified` from object-only
+verification; the protection response includes both `sql_verified` and
+`object_versions_verified`. Core requires actual SQL proof before destruction.
+Required source capture finishes and writes resume before offsite upload.
+Missing/invalid support fails capture and still attempts write resumption.
+Core's default-off automatic consumer has disposable composed qualification:
+actual scheduler-driven independent S3 backup, fresh-point SQL/version restore,
+interrupted purge/resumption, immutable completion ACK and independent recovery
+after the source object store is removed. This local result grants no target
+activation; leave the option unset on existing deployments until their owning
+rollout is authorized.
+
+Responses expose target type explicitly. Filesystem fixtures prove encrypted
+rotation/restore behavior, not independent offsite admission. The application
+must qualify its actual SQL/object closure, native restore and independent
+target before destruction. The execution record below the provider plan owns
+local test results; no production or devbranch backup activation is implied.
+
+Backup-only v2 services can explicitly enable `tenant_purge_api` with
+`enabled: true`, an absolute private `socket`, and `clients` entries containing
+`id`, private `token_file`, and authorized `tenants`. It uses the same tenant
+bearer authorization, job scheduler and protection ledger, and exposes only the
+purge routes above. It creates no permanent archive corpus or archive job;
+archive routes return `ARCHIVE_DISABLED`. The option defaults absent/OFF.
+Archive-enabled services already expose these routes on their existing socket
+and must not also enable `tenant_purge_api`. Core reuses its existing application
+socket/token settings for either mode. No credentials are duplicated in source.
+
+One reusable container can optionally manage a readable permanent local archive
+and its separate backup alongside normal production backup. It is not a
+product-specific revision allocator or approval engine. Applications authorize
+users and supply complete sealed
+content; the service stores, verifies, reads, protects and recovers that content.
+
 ### 1.1 Optional capability and configuration activation
 
 Archive support is OFF by default. In v2, an absent `archive` configuration or

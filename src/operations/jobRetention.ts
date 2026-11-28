@@ -8,7 +8,8 @@ import { ownedSnapshots,readBackupManifest,readArchivePoint,requiredArchiveRoots
 import { retentionCandidates,forgetSnapshots,forgetSnapshot } from '../adapters/targets/restic.js';
 import { EvidenceStore,type ReceiptSummary } from '../evidence/store.js';
 import { acquireLock } from '../runtime/lock.js';
-import { runRetention } from './retention.js';
+import { runRetention,runForget } from './retention.js';
+import { protectedPurgeSnapshots,protectedPurgeDependencies } from './purgeProtection.js';
 
 /** Read authoritative offsite manifests. Primary archive data is never pruned. */
 export async function readProtectedArchiveSnapshot(loaded:LoadedServiceConfig,target:TargetConfig) {
@@ -56,6 +57,8 @@ export async function runJobRetention(loaded:LoadedServiceConfig,id:string,targe
   if(job.jobId!=='revision-archive'||loaded.config.schema!=='isy.backup.config/v2'||loaded.config.archive?.enabled!==true)return runRetention(job,target);
   return runRetention(job,target,async()=>{
     const {protectedIds}=await readProtectedArchiveSnapshot(loaded,target);
+    for(const snapshot of protectedPurgeSnapshots(job,target))protectedIds.add(snapshot);
+    for(const snapshot of protectedPurgeDependencies(loaded,target))protectedIds.add(snapshot);
     const owned=new Set((await ownedSnapshots(job,target)).map(item=>item.id));
     const candidates=await retentionCandidates(target,job.config.tools??{},target.retention!);
     await forgetSnapshots(target,job.config.tools??{},candidates.filter(item=>owned.has(item)&&!protectedIds.has(item)));
@@ -65,11 +68,13 @@ export async function runJobRetention(loaded:LoadedServiceConfig,id:string,targe
 export async function runJobForget(loaded:LoadedServiceConfig,id:string,target:TargetConfig,snapshotId:string):Promise<void> {
   const job=resolveJob(loaded,id);
   if(job.jobId!=='revision-archive'||loaded.config.schema!=='isy.backup.config/v2'||loaded.config.archive?.enabled!==true){
-    return forgetSnapshot(target,job.config.tools??{},snapshotId);
+    return runForget(job,target,snapshotId);
   }
   const release=acquireLock(job.config.state_directory,crypto.randomUUID());
   try{
     const {protectedIds}=await readProtectedArchiveSnapshot(loaded,target);
+    for(const snapshot of protectedPurgeSnapshots(job,target))protectedIds.add(snapshot);
+    for(const snapshot of protectedPurgeDependencies(loaded,target))protectedIds.add(snapshot);
     if(protectedIds.has(snapshotId))throw new BackupError('ARCHIVE_RECOVERY_POINT_REQUIRED',6,'the covering archive point or explicit hold cannot be deleted','retention');
     if(!(await ownedSnapshots(job,target)).some(item=>item.id===snapshotId))throw new BackupError('SNAPSHOT_ID_INVALID',2,'an exact owned archive snapshot is required','retention');
     await forgetSnapshot(target,job.config.tools??{},snapshotId);

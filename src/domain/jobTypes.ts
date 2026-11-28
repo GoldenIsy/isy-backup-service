@@ -8,6 +8,7 @@ export interface QuiescedCaptureConfig {
   token_file: string;
   max_pause_seconds: number;
   archive_references?: boolean;
+  tenant_purge_references?: boolean;
 }
 
 export interface BackupJobConfig {
@@ -38,6 +39,7 @@ export interface BackupServiceConfig {
   service?: Omit<ServiceConfig, 'backup_interval_seconds'>;
   control?: ControlConfig;
   archive?: { enabled: false } | EnabledArchiveConfig;
+  tenant_purge_api?: {enabled:false}|{enabled:true;socket:string;clients:EnabledArchiveConfig['clients']};
   jobs: BackupJobConfig[];
 }
 

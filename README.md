@@ -60,6 +60,14 @@ archive table of contents and restore ordinary schema/data/constraints while
 leaving event-trigger creation to the documented administrator-led disaster
 restore.
 
+PostgreSQL sources can select exact `exclude_table_data` names and explicitly
+qualify `row_security_tables` before capture. The configuration digest and
+capture manifest record the selection. Native adopters qualify actual dump,
+restore, expiry and source admission; these options enable no target by default.
+The archive extension also provides the guarded tenant-purge recovery protocol,
+retention holds and backup-only private transport described in the archive
+contract. Its actual Core composition is documented in `TESTING_CONTRACT.md`.
+
 The IsyDocs development deployment was the first qualified pilot. IsyDocs
 production activated the digest-pinned service on 2026-11-01 after dual-target
 backup, repeated isolated pCloud restore, guarded snapshot deletion, and live

@@ -5,6 +5,7 @@ import { canonicalJson } from '../config/load.js';
 import { BackupError } from '../domain/errors.js';
 import { sha256 } from '../domain/identity.js';
 import type { CapturedSource, TargetConfig } from '../domain/types.js';
+import {verifyTenantRecoveryFiles} from '../runtime/tenantRecoveryCapture.js';
 import type { LoadedJobConfig } from '../config/jobs.js';
 import type { ArchiveRequirements } from '../runtime/captureBoundary.js';
 import type { ArchivePin } from './capture.js';
@@ -75,6 +76,7 @@ export function restoredSnapshotRoot(output: string, point: RecoverySnapshot): s
 
 /** Verify captured bytes without applying SQL to a running database. */
 export function verifyRestoredSourceBytes(job: LoadedJobConfig,root: string,manifest: BackupManifest): void {
+  verifyTenantRecoveryFiles(root,manifest.consistency);
   for(const source of job.config.sources){
     const observed=manifest.sources.find(item=>item.id===source.id&&item.type===source.type&&item.result==='PASS');
     if(!observed){if(source.required)invalid('RECOVERY_SOURCE_MISSING');continue;}

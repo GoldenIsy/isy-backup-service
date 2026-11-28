@@ -28,9 +28,11 @@ async function body(request: http.IncomingMessage, maximum: number): Promise<Buf
 }
 
 export async function startArchiveServer(options: {
-  archive: EnabledArchiveConfig; store: ArchiveStore; evidenceStore: EvidenceStore;
+  archive: Pick<EnabledArchiveConfig,'socket'|'clients'>; store: ArchiveStore; evidenceStore: EvidenceStore;
+  purgeOnly?:boolean;
   onEvent: (event: ArchiveApiEvent) => void; recovery?: ArchiveRecoveryManager;
   protection?: (tenantId:string,request:unknown)=>Promise<ArchiveProtection>;
+  purgeProtection?: (clientId:string,tenantId:string,operationId:string|null,request:unknown)=>Promise<unknown>;
 }) {
   const { archive, store } = options;
   const clients = archive.clients.map(client => ({ ...client,
@@ -60,9 +62,21 @@ export async function startArchiveServer(options: {
       const recoveryRoute=/^\/v1\/tenants\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/recoveries(?:\/([a-f0-9-]{36})(?:\/(packages|blobs)\/([A-Za-z0-9][A-Za-z0-9._-]{0,127}))?)?$/u.exec(url.pathname);
       const protectionRoute=/^\/v1\/tenants\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/protection$/u.exec(url.pathname);
       const uploadRoute=/^\/v1\/tenants\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/uploads\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})$/u.exec(url.pathname);
-      if (!route && !recoveryRoute && !protectionRoute && !uploadRoute) { request.resume(); event.code = 'ARCHIVE_ROUTE_NOT_FOUND'; send(404, { code: event.code }); return; }
-      const tenant = (route?.[1]??recoveryRoute?.[1]??protectionRoute?.[1]??uploadRoute?.[1])!; event.tenant_id = tenant; event.package_id = route?.[4] ?? null;
+      const purgeRoute=/^\/v1\/tenants\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/purge-protections(?:\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/(complete|cancel))?$/u.exec(url.pathname);
+      if(options.purgeOnly&&!purgeRoute){request.resume();event.code='ARCHIVE_DISABLED';send(404,{code:event.code});return;}
+      if (!route && !recoveryRoute && !protectionRoute && !uploadRoute && !purgeRoute) { request.resume(); event.code = 'ARCHIVE_ROUTE_NOT_FOUND'; send(404, { code: event.code }); return; }
+      const tenant = (route?.[1]??recoveryRoute?.[1]??protectionRoute?.[1]??uploadRoute?.[1]??purgeRoute?.[1])!; event.tenant_id = tenant; event.package_id = route?.[4] ?? null;
       if (!client.tenants.includes(tenant)) { request.resume(); event.code = 'ARCHIVE_TENANT_FORBIDDEN'; send(403, { code: event.code }); return; }
+      if(purgeRoute){
+        event.operation='purge-protection';
+        if(request.method!=='POST'||[...url.searchParams].length||!options.purgeProtection)
+          throw new BackupError('PURGE_PROTECTION_UNAVAILABLE',6,'purge protection requires its configured POST capability','retention');
+        const input=JSON.parse((await body(request,8192)).toString('utf8'));
+        if(purgeRoute[3]&&input?.schema!==(purgeRoute[3]==='cancel'?'isy.backup.purge-cancel/v1':'isy.backup.purge-completion/v1'))
+          throw new BackupError('PURGE_PROTECTION_REQUEST_INVALID',6,'purge operation route and request disagree','retention');
+        const result=await options.purgeProtection(client.id,tenant,purgeRoute[2]??null,input);
+        event.result='PASS';event.code='PURGE_PROTECTION_PASS';send(200,result);return;
+      }
       if(uploadRoute){
         event.operation='upload-renew'; request.resume();
         if(request.method!=='POST'||[...url.searchParams].length||Number(request.headers['content-length']??0)!==0||request.headers['transfer-encoding'])

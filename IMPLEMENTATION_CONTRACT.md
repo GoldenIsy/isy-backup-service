@@ -303,6 +303,45 @@ The PostgreSQL adapter must:
 
 It must never delete, create, or overwrite a production database.
 
+PostgreSQL sources may explicitly declare `exclude_table_data`: one to 64
+unique, exact lowercase `schema.table` names. Wildcards, free-form command
+arguments and unqualified names are refused by the shared configuration schema.
+The adapter passes `--exclude-table-data=<name>` for each declared table; schema,
+constraints and ordinary business data remain in the custom dump. Omission
+preserves normal full-data capture. V2 jobs reuse the same source definition.
+The complete selection participates in configuration identity and is copied to
+the local captured-source manifest/receipt as `excluded_table_data`.
+
+Sources with non-bypass backup roles may opt into `row_security_tables`: one
+to 256 exact qualified table names whose data is retained. This bound covers
+Core's observed 178-table RLS surface; it does not permit a partial selection. Before any dump, the
+adapter queries only PostgreSQL schema/role metadata and requires this list to
+match every non-excluded RLS table. Each must be fully readable through an
+applicable permissive literal `USING (true)` SELECT/ALL policy, without an
+applicable restrictive policy (or a native owner/bypass path). Unclassified,
+filtered, missing or inaccessible tables fail with
+`POSTGRES_ROW_SECURITY_UNQUALIFIED`; they cannot become a successful partial
+backup. Excluded private data remains excluded regardless of its read policy.
+
+This opt-in passes `--enable-row-security --inserts`, retaining custom format,
+neutral ownership/ACL flags and exact exclusions. Both table selections enter
+configuration identity and the local captured-source manifest. An adopter must
+prove a real dump/restore preserves business/protected rows and contains no
+excluded temporary rows. Native backup SELECT used for schema locks may be
+confined by forced RLS so it exposes no private data; runtime key access stays
+ungranted. No superuser/BYPASSRLS permission is added. See the
+[PostgreSQL16 option contract](https://www.postgresql.org/docs/16/app-pgdump.html)
+for the row-security and INSERT restore behavior. Absence preserves the existing
+strict full-data dump behavior. This adds no operational activation.
+
+RecordCollector uses this boundary for temporary detail, pseudonym keys,
+memberships and private drafts. Its producer owns the exact table inventory and
+must qualify a native dump/restore before activating capture. This option alone
+does not classify an application, change a deployed job or erase existing
+backups, WAL, snapshots or provider copies. The RecordCollector
+[combined plan](https://github.com/GoldenIsy/saas-isyreport/blob/main/docs/record-collector/IMPLEMENTATION_PLAN.md)
+owns that staged adoption and the real-user activation hold.
+
 ### 7.3 MinIO/S3 source
 
 The default object-source adapter captures through the S3 API into protected

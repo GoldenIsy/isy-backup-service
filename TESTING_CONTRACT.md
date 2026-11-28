@@ -54,6 +54,17 @@ cancellation, malformed output, bounded diagnostics, cleanup, and redaction.
 
 ### 2.3 Local integration
 
+The focused `tests/contract/postgres-capture.test.mjs` detector covers exact
+PostgreSQL table-data exclusions, configuration identity, preserved schema flags,
+recorded selection and ordinary capture without exclusions. Its deterministic
+binaries prove the adapter boundary. RecordCollector's native storage slice must
+separately prove an actual dump/restore keeps its ephemeral tables empty and its
+business/protected data intact; these contract tests do not establish that proof. The same
+detector covers explicit RLS table selection, full-read preflight, INSERT-mode
+dump flags and refusal before dumping a filtered table. Native role/policy and
+restore qualification remains an adopter obligation, not an inferred PASS from
+fake executables.
+
 An isolated Compose environment supplies real PostgreSQL, MinIO, Restic, and
 the candidate service. It proves capture, repository operations, corruption
 detection, and restore without external provider credentials.
@@ -78,6 +89,36 @@ The detector also checks independent PASS results and sanitized aggregate
 observations. Source and resolved image identities are printed as evidence.
 
 Use the invocation in the [README](README.md); no new package runner is needed.
+The same file also owns the separate GC composed detector, with
+`tests/helpers/coreTenantGarbageCollection.cjs`. That case loads current Core
+SQL migrations and its actual coordinator adapter, repository and private capture
+service in disposable PostgreSQL/MinIO containers. It reuses Core's hash-bound
+supported-release schema/control/ledger fixture and current migration runner;
+the migration-independent unit-test bootstrap is not its schema authority.
+The fixture includes populated synthetic collector windows/keys and the actual
+PostgreSQL exclusion selection. Recovery independently verifies those tables
+are empty while retaining exact business data; this combination reproduced a
+`TENANT_RECOVERY_SQL_MISMATCH` before the manifest-bound exclusion fix.
+A real provider daemon in
+backup-only `tenant_purge_api` mode wakes its existing scheduler, captures hidden
+versions, backs up to a separate encrypted S3 target and verifies a fresh point
+regardless of the ordinary restore interval. It interrupts physical purge,
+refuses forget while partial, resumes through a new Core composition, accepts
+the final completion ACK, then restores SQL and exact version bytes after the
+source object-store container is removed. The ordinary verifier has CREATEDB
+without SUPERUSER/BYPASSRLS. All owned containers and databases are cleaned.
+
+Run from this repository, with explicit existing image identities:
+
+```bash
+ISY_CORE_SOURCE_ROOT=/home/admin/isyreport/isyreport-core ISY_CORE_CONSUMER_IMAGE=<existing-core-test-image> ISY_CAPTURE_TOOL_IMAGE=<existing-backup-tool-image> node --test --test-name-pattern='GC composed native tenant deletion' tests/integration/archiveCoreConsumer.test.mjs
+```
+
+This is focused GC recovery evidence; it does not qualify deployment, customer
+activation or the full application. Source/image hashes are emitted with its
+native verdict. The earlier archive detector's minimal-reference limitations
+below do not describe this distinct native SQL GC case.
+
 Both image and Restic opt-in variables are required; absent opt-in means SKIP,
 not recovery qualification. This fixture models current files plus minimal
 references in Production Data. Native Core SQL retirement and real rendering
